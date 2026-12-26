@@ -1,0 +1,54 @@
+"""Builds the speech-to-text, LLM and text-to-speech components.
+
+All model names and voice IDs live in this one file. Change them here.
+The LLM model name comes from LLM_MODEL and the TTS provider from TTS_PROVIDER (.env).
+"""
+
+from __future__ import annotations
+
+from livekit.plugins import cartesia, deepgram, google, sarvam
+
+from .config import Config
+
+# --- Speech to text: Deepgram Flux multilingual (it also decides when the caller's turn ends) ---
+STT_MODEL = "flux-general-multi"
+STT_LANGUAGE_HINTS = ["en", "hi"]
+
+# --- Text to speech ---
+# Sarvam: bulbul:v4-flash. "enhi" voices are tuned for mixed English and Hindi.
+SARVAM_MODEL = "bulbul:v4-flash"
+SARVAM_VOICE = "ishita_enhi_customer"
+SARVAM_LANGUAGE = "hi-IN"  # Sarvam takes one language code; code-mixed text is supported
+
+# Cartesia: Sonic. "Sana - Friendly Concierge", a Hindi female voice that also reads English.
+CARTESIA_MODEL = "sonic-3.6"
+CARTESIA_VOICE_ID = "e6b71342-48f1-4c70-a13a-d197b176ff24"
+CARTESIA_LANGUAGE = "hi"  # Cartesia advises "hi" for Hindi, Hinglish and Indian English
+
+
+def build_stt(config: Config) -> deepgram.STTv2:
+    return deepgram.STTv2(
+        model=STT_MODEL,
+        language_hint=STT_LANGUAGE_HINTS,
+        api_key=config.deepgram_api_key,
+    )
+
+
+def build_llm(config: Config) -> google.LLM:
+    return google.LLM(model=config.llm_model, api_key=config.google_api_key, temperature=0.3)
+
+
+def build_tts(config: Config) -> sarvam.TTS | cartesia.TTS:
+    if config.tts_provider == "sarvam":
+        return sarvam.TTS(
+            model=SARVAM_MODEL,
+            speaker=SARVAM_VOICE,
+            target_language_code=SARVAM_LANGUAGE,
+            api_key=config.sarvam_api_key,
+        )
+    return cartesia.TTS(
+        model=CARTESIA_MODEL,
+        voice=CARTESIA_VOICE_ID,
+        language=CARTESIA_LANGUAGE,
+        api_key=config.cartesia_api_key,
+    )
