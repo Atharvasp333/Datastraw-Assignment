@@ -1,7 +1,11 @@
-"""The six demo orders. Pure data, no database or network.
+"""The six demo orders for tests and offline evals (InMemoryOrderStore). Pure data, no database.
+
+The real database is seeded by the SQL function reset_demo_orders() in schema.sql, which is the one
+source for seed.py and the web app. This file is only a mirror of it, so the tests can run without a
+database. tests/test_seed_sql.py fails if the two ever disagree.
 
 All dates are computed from `now`, so the 7-day return window and the 48-hour
-damage window are correct whenever the seed runs.
+damage window are correct whenever the data is built.
 """
 
 from __future__ import annotations

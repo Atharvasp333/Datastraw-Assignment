@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from importlib import resources
 
 import psycopg
 from psycopg.rows import dict_row
 
 from .config import require
-from .seed_data import ORDER_COLUMNS, build_orders
 
 
 def connect(database_url: str | None = None) -> psycopg.Connection:
@@ -19,30 +17,21 @@ def connect(database_url: str | None = None) -> psycopg.Connection:
 
 
 def apply_schema(conn: psycopg.Connection) -> None:
-    """Create any missing tables. Existing data is left alone."""
+    """Create any missing tables and (re)create the reset_demo_orders() function. Existing data is left alone."""
     sql = resources.files("aura_agent").joinpath("schema.sql").read_text(encoding="utf-8")
     with conn.cursor() as cur:
         cur.execute(sql)
     conn.commit()
 
 
-_UPSERT_ORDER = f"""
-INSERT INTO orders ({", ".join(ORDER_COLUMNS)}, updated_at)
-VALUES ({", ".join(f"%({c})s" for c in ORDER_COLUMNS)}, now())
-ON CONFLICT (order_id) DO UPDATE SET
-    {", ".join(f"{c} = EXCLUDED.{c}" for c in ORDER_COLUMNS if c != "order_id")},
-    updated_at = now()
-"""
+def reset_orders(conn: psycopg.Connection) -> int:
+    """Insert or restore the six demo orders by calling the SQL function reset_demo_orders().
 
-
-def reset_orders(conn: psycopg.Connection, now: datetime | None = None) -> int:
-    """Insert or restore the six demo orders, with times relative to `now`.
-
-    Calls, handoffs and settings are not touched. Returns the number of orders written.
+    The orders are defined once, in schema.sql, and the web app's "Reset demo data" button calls the same
+    function. Calls, handoffs and settings are not touched. Returns the number of orders written.
     """
-    orders = build_orders(now or datetime.now(timezone.utc))
     with conn.cursor() as cur:
-        for order in orders:
-            cur.execute(_UPSERT_ORDER, order)
+        cur.execute("SELECT reset_demo_orders() AS loaded")
+        loaded = cur.fetchone()["loaded"]
     conn.commit()
-    return len(orders)
+    return loaded
