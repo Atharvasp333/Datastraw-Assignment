@@ -13,7 +13,6 @@ Needs GOOGLE_API_KEY and SARVAM_API_KEY. Makes 20 requests, so it takes about tw
 from __future__ import annotations
 
 import asyncio
-import re
 import statistics
 import sys
 import time
@@ -23,6 +22,7 @@ from livekit.agents import llm as lk_llm
 from livekit.plugins import sarvam
 
 from aura_agent.config import ConfigError, load_config
+from aura_agent.latency import spoken_text
 from aura_agent.prompt import build_system_prompt
 from aura_agent.providers import build_llm
 
@@ -38,21 +38,6 @@ QUESTIONS = [
     "How much is shipping for a 300 rupee order?",
     "COD kitne rupees tak available hai?",
 ]
-
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
-
-
-def spoken_text(raw: str) -> str:
-    """The part of a streamed reply that would be spoken aloud so far.
-
-    Removes finished <think>...</think> blocks. While a <think> block is still open,
-    nothing is spoken yet, so the result is empty.
-    """
-    without_finished = _THINK_BLOCK.sub("", raw)
-    if "<think>" in without_finished:
-        return ""
-    return without_finished.strip()
-
 
 async def run_request(llm: lk_llm.LLM, question: str) -> tuple[float, str]:
     """Return (seconds until the first spoken text, the full spoken reply)."""

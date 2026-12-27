@@ -2,9 +2,25 @@
 
 from __future__ import annotations
 
+import re
 import statistics
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+
+
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+def spoken_text(raw: str) -> str:
+    """The part of a streamed reply that would be spoken aloud so far.
+
+    Removes finished <think>...</think> blocks. While a <think> block is still open,
+    nothing is spoken yet, so the result is empty.
+    """
+    without_finished = _THINK_BLOCK.sub("", raw)
+    if "<think>" in without_finished:
+        return ""
+    return without_finished.strip()
 
 
 def _seconds(metrics: Mapping, key: str) -> str:

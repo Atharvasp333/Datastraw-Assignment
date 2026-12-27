@@ -12,7 +12,6 @@ import string
 import sys
 
 from livekit.agents import (
-    Agent,
     AgentServer,
     AgentSession,
     ConversationItemAddedEvent,
@@ -27,14 +26,12 @@ from livekit.agents.llm import LLM, ChatMessage
 from livekit.agents.metrics import LLMMetrics
 from livekit.plugins import silero
 
+from .aria import Aria, feed_desk, redact_tool_arguments_in_logs
 from .config import Config, ConfigError, load_config
 from .latency import CallStats, format_latency
-from .prompt import (
-    CHECK_IN_INSTRUCTIONS,
-    GOODBYE_INSTRUCTIONS,
-    GREETING,
-    build_system_prompt,
-)
+from .order_desk import OrderDesk, OrderStore
+from .order_store import PostgresOrderStore
+from .prompt import CHECK_IN_INSTRUCTIONS, GOODBYE_INSTRUCTIONS
 from .providers import build_llm, build_stt, build_tts
 
 logger = logging.getLogger("aria")
@@ -75,15 +72,6 @@ def build_turn_handling(config: Config) -> TurnHandlingOptions:
             "max_retries": 3,
         },
     )
-
-class Aria(Agent):
-    def __init__(self) -> None:
-        super().__init__(instructions=build_system_prompt())
-
-    async def on_enter(self) -> None:
-        # Fixed greeting: no LLM call, so Aria speaks as soon as the call connects.
-        self.session.say(GREETING)
-
 
 def log_reply_latency(session: AgentSession, llm: LLM) -> CallStats:
     """Log each reply's latency, and a summary for the whole call when it ends."""
@@ -167,9 +155,17 @@ def handle_silence(session: AgentSession) -> None:
             checked_in = False  # a real reply from the caller resets the silence check
 
 
-def create_session(config: Config, vad) -> tuple[AgentSession, CallStats]:
-    """Build the voice session with turn handling, latency logging and silence handling."""
+def create_session(
+    config: Config, vad, store: OrderStore | None = None
+) -> tuple[AgentSession[OrderDesk], CallStats, OrderDesk]:
+    """Build the voice session with turn handling, order tools, latency logging and silence handling.
+
+    The OrderDesk is also the session's userdata, so later code can read desk.records
+    (every tool call with its result and duration) when it builds the call record.
+    """
+    redact_tool_arguments_in_logs()
     llm = build_llm(config)
+    desk = OrderDesk(store or PostgresOrderStore(config.database_url))
     session = AgentSession(
         stt=build_stt(config),
         llm=llm,
@@ -177,12 +173,13 @@ def create_session(config: Config, vad) -> tuple[AgentSession, CallStats]:
         vad=vad,
         turn_handling=build_turn_handling(config),
         user_away_timeout=USER_AWAY_TIMEOUT_S,
+        userdata=desk,
     )
     stats = log_reply_latency(session, llm)
+    feed_desk(session, desk)
     handle_silence(session)
     stop_on_command_words(session)
-    return session, stats
-
+    return session, stats, desk
 
 server = AgentServer()
 
@@ -197,10 +194,10 @@ server.setup_fnc = prewarm
 @server.rtc_session()
 async def entrypoint(ctx: JobContext) -> None:
     config = load_config()
-    session, _stats = create_session(config, ctx.proc.userdata["vad"])
+    session, _stats, desk = create_session(config, ctx.proc.userdata["vad"])
     session.on("close", lambda _ev: ctx.shutdown(reason="call ended"))
 
-    await session.start(agent=Aria(), room=ctx.room)
+    await session.start(agent=Aria(desk), room=ctx.room)
 
 
 if __name__ == "__main__":

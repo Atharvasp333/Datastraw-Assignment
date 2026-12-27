@@ -37,15 +37,41 @@ def test_prompt_language_rules_name_both_scripts():
     assert "Hinglish" in prompt
 
 
-def test_prompt_says_orders_are_not_available_yet():
+def test_prompt_names_the_three_tools_and_what_aria_can_do():
     prompt = build_system_prompt()
-    assert "cannot look up" in prompt
-    assert "connect the caller to a person" in prompt
+    for tool in ("get_order_details", "cancel_order", "transfer_to_human"):
+        assert tool in prompt
+    assert "cannot look up" not in prompt  # she can look orders up now
 
+
+def test_prompt_never_answers_my_order_with_the_general_delivery_time():
+    prompt = build_system_prompt()
+    assert "Never answer it with the general delivery time" in prompt
+    assert "Never share, guess or confirm any order detail before get_order_details returns" in prompt
+
+
+def test_prompt_verification_rules_do_not_reveal_which_part_failed():
+    prompt = build_system_prompt()
+    assert "Never say which part was wrong or whether" in prompt
+    assert "After a third failure" in prompt
+    assert "Never read the phone digits back" in prompt
+
+
+def test_prompt_cancel_needs_a_confirmed_yes_and_the_tool_result():
+    prompt = build_system_prompt()
+    assert "It cancels nothing the first time" in prompt
+    assert 'Only say\n  the order is cancelled when the tool returns "cancelled"' in prompt
+    assert "refuse it at the door" in prompt
+
+
+def test_prompt_damage_and_database_failure_rules():
+    prompt = build_system_prompt()
+    assert "within 48 hours of delivery" in prompt
+    assert "order system has a problem" in prompt
 
 def test_prompt_covers_unknown_and_off_topic_questions():
     prompt = build_system_prompt()
-    assert "do not have that information" in prompt
+    assert "do not have that information and offer to connect" in prompt
     assert "unrelated to Aura Skincare" in prompt
     assert "Do not answer yes or no" in prompt
 
