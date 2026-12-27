@@ -55,17 +55,24 @@ def check_deepgram() -> str:
 
 def check_google() -> str:
     # Looking up the configured model is free and also catches a wrong LLM_MODEL.
+    # If LLM_MODEL is a Sarvam model, only the Google key itself is checked.
     env = require(["GOOGLE_API_KEY", "LLM_MODEL"])
     model = env["LLM_MODEL"].removeprefix("models/")
+    uses_sarvam = model.lower().startswith("sarvam")
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models"
+        if uses_sarvam
+        else f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model, safe='')}"
+    )
     r = httpx.get(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{quote(model, safe='')}",
+        url,
+        params={"pageSize": 1} if uses_sarvam else None,
         headers={"x-goog-api-key": env["GOOGLE_API_KEY"]},
         timeout=TIMEOUT,
     )
     if r.status_code == 404:
         return "FAIL (key accepted but LLM_MODEL not found)"
     return _http(r)
-
 
 def check_sarvam() -> str:
     # Language identification on two characters. No free listing endpoint exists.

@@ -20,7 +20,7 @@ STT_LANGUAGE_HINTS = ["en", "hi"]
 STT_EAGER_EOT_THRESHOLD = 0.4
 
 # --- LLM ---
-# Gemini thinking is kept at the lowest level, since thinking adds delay before the first word.
+# Gemini only: thinking is kept at the lowest level, since thinking adds delay before the first word.
 # "minimal" is supported by gemini-3.5-flash-lite and gemini-3.1-flash-lite. If you pick a model
 # that does not support it (for example gemini-3.8-flash), change or remove this.
 LLM_THINKING_LEVEL = "minimal"
@@ -48,14 +48,17 @@ def build_stt(config: Config) -> deepgram.STTv2:
     )
 
 
-def build_llm(config: Config, model: str | None = None) -> google.LLM:
+def build_llm(config: Config, model: str | None = None) -> google.LLM | sarvam.LLM:
+    """Sarvam if the model name starts with "sarvam", otherwise Gemini."""
+    name = (model or config.llm_model).strip()
+    if name.lower().startswith("sarvam"):
+        return sarvam.LLM(model=name.lower(), api_key=config.sarvam_api_key, temperature=LLM_TEMPERATURE)
     return google.LLM(
-        model=model or config.llm_model,
+        model=name,
         api_key=config.google_api_key,
         temperature=LLM_TEMPERATURE,
         thinking_config={"thinking_level": LLM_THINKING_LEVEL},
     )
-
 
 def build_tts(config: Config) -> sarvam.TTS | cartesia.TTS:
     if config.tts_provider == "sarvam":

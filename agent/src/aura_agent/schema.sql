@@ -68,3 +68,6 @@ CREATE TABLE IF NOT EXISTS handoffs (
     summary       TEXT NOT NULL,
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Databases created before verification was recorded get the column here.
+ALTER TABLE handoffs ADD COLUMN IF NOT EXISTS customer_verified BOOLEAN NOT NULL DEFAULT FALSE;
