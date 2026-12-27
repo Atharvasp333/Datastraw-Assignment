@@ -27,6 +27,14 @@ REQUIRED_VARS: tuple[str, ...] = (
 
 TTS_PROVIDERS: tuple[str, ...] = ("sarvam", "cartesia")
 
+# Optional settings, used by providers.py and main.py:
+#   EAGER_END_OF_TURN=on|off   (default off)
+#   EOT_THRESHOLD=0.5 to 0.9   (default 0.8) how sure Deepgram Flux must be that the caller finished
+_ON = {"on", "true", "1", "yes"}
+_OFF = {"off", "false", "0", "no"}
+DEFAULT_EOT_THRESHOLD = 0.8
+EOT_THRESHOLD_RANGE = (0.5, 0.9)  # Deepgram allows up to 1.0, but 1.0 stops Flux ending turns at all
+
 
 class ConfigError(RuntimeError):
     """Raised when the environment is missing a variable or has a bad value."""
@@ -44,6 +52,8 @@ class Config:
     database_url: str
     llm_model: str
     tts_provider: str
+    eager_end_of_turn: bool = False
+    eot_threshold: float = DEFAULT_EOT_THRESHOLD
 
     def __repr__(self) -> str:
         # Keep secrets out of logs and tracebacks.
@@ -84,6 +94,20 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             f"TTS_PROVIDER must be one of {', '.join(TTS_PROVIDERS)}, got {values['TTS_PROVIDER']!r}."
         )
 
+    source = _source(env)
+    eager_raw = (source.get("EAGER_END_OF_TURN") or "off").strip().lower()
+    if eager_raw not in _ON | _OFF:
+        raise ConfigError(f"EAGER_END_OF_TURN must be on or off, got {eager_raw!r}.")
+
+    eot_raw = (source.get("EOT_THRESHOLD") or "").strip()
+    low, high = EOT_THRESHOLD_RANGE
+    try:
+        eot_threshold = float(eot_raw) if eot_raw else DEFAULT_EOT_THRESHOLD
+    except ValueError:
+        eot_threshold = float("nan")
+    if not low <= eot_threshold <= high:
+        raise ConfigError(f"EOT_THRESHOLD must be a number from {low} to {high}, got {eot_raw!r}.")
+
     return Config(
         livekit_url=values["LIVEKIT_URL"],
         livekit_api_key=values["LIVEKIT_API_KEY"],
@@ -95,4 +119,6 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         database_url=values["DATABASE_URL"],
         llm_model=values["LLM_MODEL"],
         tts_provider=provider,
+        eager_end_of_turn=eager_raw in _ON,
+        eot_threshold=eot_threshold,
     )

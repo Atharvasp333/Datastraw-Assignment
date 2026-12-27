@@ -59,3 +59,31 @@ def test_require_only_checks_requested_names():
 def test_repr_hides_secrets():
     text = repr(load_config(full_env(GOOGLE_API_KEY="super-secret")))
     assert "super-secret" not in text
+
+
+def test_eager_end_of_turn_defaults_to_off():
+    assert load_config(full_env()).eager_end_of_turn is False
+
+
+@pytest.mark.parametrize("value,expected", [("off", False), ("OFF", False), ("false", False), ("0", False), ("on", True), ("1", True)])
+def test_eager_end_of_turn_can_be_switched(value, expected):
+    assert load_config(full_env(EAGER_END_OF_TURN=value)).eager_end_of_turn is expected
+
+
+def test_eager_end_of_turn_rejects_unknown_values():
+    with pytest.raises(ConfigError, match="EAGER_END_OF_TURN"):
+        load_config(full_env(EAGER_END_OF_TURN="maybe"))
+
+def test_eot_threshold_defaults_to_0_8():
+    assert load_config(full_env()).eot_threshold == 0.8
+
+
+@pytest.mark.parametrize("value,expected", [("0.5", 0.5), ("0.7", 0.7), (" 0.9 ", 0.9)])
+def test_eot_threshold_can_be_set(value, expected):
+    assert load_config(full_env(EOT_THRESHOLD=value)).eot_threshold == expected
+
+
+@pytest.mark.parametrize("value", ["0.4", "0.95", "1.0", "high", "nan"])
+def test_eot_threshold_rejects_bad_values(value):
+    with pytest.raises(ConfigError, match="EOT_THRESHOLD"):
+        load_config(full_env(EOT_THRESHOLD=value))

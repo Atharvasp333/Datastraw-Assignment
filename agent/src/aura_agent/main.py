@@ -1,0 +1,211 @@
+"""Aria voice agent entry point.
+
+Talk to her from the terminal:   python -m aura_agent.main console
+Run as a LiveKit worker:         python -m aura_agent.main dev
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import string
+import sys
+
+from livekit.agents import (
+    Agent,
+    AgentServer,
+    AgentSession,
+    ConversationItemAddedEvent,
+    JobContext,
+    JobProcess,
+    TurnHandlingOptions,
+    UserInputTranscribedEvent,
+    UserStateChangedEvent,
+    cli,
+)
+from livekit.agents.llm import LLM, ChatMessage
+from livekit.agents.metrics import LLMMetrics
+from livekit.plugins import silero
+
+from .config import Config, ConfigError, load_config
+from .latency import CallStats, format_latency
+from .prompt import (
+    CHECK_IN_INSTRUCTIONS,
+    GOODBYE_INSTRUCTIONS,
+    GREETING,
+    build_system_prompt,
+)
+from .providers import build_llm, build_stt, build_tts
+
+logger = logging.getLogger("aria")
+
+# Silence handling: after this many quiet seconds Aria checks in once, then waits
+# CHECK_IN_WAIT_S more seconds. If the caller is still silent she says goodbye and hangs up.
+USER_AWAY_TIMEOUT_S = 15.0
+CHECK_IN_WAIT_S = 10.0
+
+# Interruptions. Adaptive mode runs LiveKit's audio model on LiveKit Inference, using the
+# LIVEKIT_API_KEY and LIVEKIT_API_SECRET in .env. It tells a real barge-in ("stop", "wait",
+# "ruko") from a backchannel ("hmm", "ok") by sound, so there is no word-count rule. If
+# LiveKit Inference is unreachable or the monthly allowance is used up, LiveKit falls back
+# to plain voice activity detection. An isolated "stop" or "wait" is borderline for the
+# model, so stop_on_command_words() below adds a transcript check for those words.
+INTERRUPTION: dict = {
+    "mode": "adaptive",
+    "min_duration": 0.3,
+    "min_words": 0,
+    "resume_false_interruption": True,  # if it was only noise, Aria carries on
+    "false_interruption_timeout": 1.5,
+}
+
+
+def build_turn_handling(config: Config) -> TurnHandlingOptions:
+    """Deepgram Flux decides when the caller has finished (turn_detection="stt")."""
+    return TurnHandlingOptions(
+        turn_detection="stt",
+        # Flux already decides the end of turn, so add no extra wait on top of it.
+        endpointing={"min_delay": 0.0, "max_delay": 3.0},
+        interruption=INTERRUPTION,
+        # With eager end of turn, the LLM starts on Flux's early signal and the reply is
+        # kept if the turn really ended, or thrown away if the caller kept talking.
+        # Only the LLM runs early; speech synthesis waits for the confirmed turn.
+        preemptive_generation={
+            "enabled": config.eager_end_of_turn,
+            "preemptive_tts": False,
+            "max_retries": 3,
+        },
+    )
+
+class Aria(Agent):
+    def __init__(self) -> None:
+        super().__init__(instructions=build_system_prompt())
+
+    async def on_enter(self) -> None:
+        # Fixed greeting: no LLM call, so Aria speaks as soon as the call connects.
+        self.session.say(GREETING)
+
+
+def log_reply_latency(session: AgentSession, llm: LLM) -> CallStats:
+    """Log each reply's latency, and a summary for the whole call when it ends."""
+    stats = CallStats()
+    last_user_metrics: dict = {}
+
+    @session.on("conversation_item_added")
+    def _on_item(ev: ConversationItemAddedEvent) -> None:
+        nonlocal last_user_metrics
+        item = ev.item
+        if not isinstance(item, ChatMessage):
+            return
+        if item.role == "user":
+            last_user_metrics = dict(item.metrics or {})
+        elif item.role == "assistant":
+            metrics = item.metrics or {}
+            line = format_latency(last_user_metrics, metrics)
+            if line:
+                logger.info(line)
+                stats.reply_latencies.append(metrics["e2e_latency"])
+
+    @llm.on("metrics_collected")
+    def _on_llm_metrics(m: LLMMetrics) -> None:
+        stats.llm_requests += 1
+        stats.llm_cancelled += bool(m.cancelled)
+
+    session.on("close", lambda _ev: logger.info(stats.summary()))
+    return stats
+
+
+# Words that always stop Aria. The adaptive model judges by sound alone and sometimes takes a
+# calm, isolated "wait" for a backchannel, so a transcript starting with one of these
+# words interrupts her anyway. Interim transcripts count, since they arrive before the final one.
+STOP_WORDS = {"stop", "wait", "ruko", "रुको", "रुकिए", "रुकिये"}
+_PUNCTUATION = string.punctuation + "।॥…“”‘’"
+
+
+def is_stop_command(transcript: str) -> bool:
+    """True if the caller's first word is one of STOP_WORDS."""
+    words = transcript.lower().split()
+    return bool(words) and words[0].strip(_PUNCTUATION) in STOP_WORDS
+
+
+def stop_on_command_words(session: AgentSession) -> None:
+    @session.on("user_input_transcribed")
+    def _on_transcript(ev: UserInputTranscribedEvent) -> None:
+        if session.current_speech is not None and is_stop_command(ev.transcript):
+            session.interrupt()
+
+
+def handle_silence(session: AgentSession) -> None:
+    """Check in once when the caller goes quiet, then say goodbye and end the call."""
+    checked_in = False
+    ending = False
+    task: asyncio.Task | None = None
+
+    async def _check_in_then_end() -> None:
+        nonlocal checked_in, ending
+        if not checked_in:
+            checked_in = True
+            await session.generate_reply(instructions=CHECK_IN_INSTRUCTIONS)
+            await asyncio.sleep(CHECK_IN_WAIT_S)
+        ending = True  # from here the caller speaking no longer cancels the goodbye
+        await session.generate_reply(instructions=GOODBYE_INSTRUCTIONS)
+        session.shutdown()
+
+    @session.on("user_state_changed")
+    def _on_user_state(ev: UserStateChangedEvent) -> None:
+        nonlocal task
+        if ev.new_state == "away":
+            if task is None or task.done():
+                task = asyncio.create_task(_check_in_then_end())
+        elif task is not None and not ending:
+            task.cancel()  # the caller is back
+            task = None
+
+    @session.on("conversation_item_added")
+    def _on_item(ev: ConversationItemAddedEvent) -> None:
+        nonlocal checked_in
+        if isinstance(ev.item, ChatMessage) and ev.item.role == "user":
+            checked_in = False  # a real reply from the caller resets the silence check
+
+
+def create_session(config: Config, vad) -> tuple[AgentSession, CallStats]:
+    """Build the voice session with turn handling, latency logging and silence handling."""
+    llm = build_llm(config)
+    session = AgentSession(
+        stt=build_stt(config),
+        llm=llm,
+        tts=build_tts(config),
+        vad=vad,
+        turn_handling=build_turn_handling(config),
+        user_away_timeout=USER_AWAY_TIMEOUT_S,
+    )
+    stats = log_reply_latency(session, llm)
+    handle_silence(session)
+    stop_on_command_words(session)
+    return session, stats
+
+
+server = AgentServer()
+
+
+def prewarm(proc: JobProcess) -> None:
+    proc.userdata["vad"] = silero.VAD.load()
+
+
+server.setup_fnc = prewarm
+
+
+@server.rtc_session()
+async def entrypoint(ctx: JobContext) -> None:
+    config = load_config()
+    session, _stats = create_session(config, ctx.proc.userdata["vad"])
+    session.on("close", lambda _ev: ctx.shutdown(reason="call ended"))
+
+    await session.start(agent=Aria(), room=ctx.room)
+
+
+if __name__ == "__main__":
+    try:
+        load_config()  # fail early, naming any missing variable
+    except ConfigError as exc:
+        sys.exit(f"Config error: {exc}")
+    cli.run_app(server)
