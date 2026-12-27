@@ -1,8 +1,10 @@
-"""Format the per-reply latency breakdown that LiveKit records on each chat message."""
+"""Reply latency: the per-reply log line and the per-call summary."""
 
 from __future__ import annotations
 
+import statistics
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 
 def _seconds(metrics: Mapping, key: str) -> str:
@@ -29,3 +31,24 @@ def format_latency(user_metrics: Mapping | None, agent_metrics: Mapping) -> str 
         f" | llm_first_token={_seconds(agent_metrics, 'llm_node_ttft')}"
         f" | tts_first_audio={_seconds(agent_metrics, 'tts_node_ttfb')}"
     )
+
+
+@dataclass
+class CallStats:
+    """What happened during one call, for the summary logged when it ends."""
+
+    reply_latencies: list[float] = field(default_factory=list)  # seconds, one per reply
+    llm_requests: int = 0  # every request sent to the LLM, including discarded early ones
+    llm_cancelled: int = 0  # requests that were cancelled before finishing
+
+    def summary(self) -> str:
+        replies = len(self.reply_latencies)
+        if not replies:
+            return f"call summary: no replies | llm_requests={self.llm_requests}"
+        extra = max(0, self.llm_requests - replies)
+        return (
+            f"call summary: replies={replies}"
+            f" | median_latency={statistics.median(self.reply_latencies):.2f}s"
+            f" | worst_latency={max(self.reply_latencies):.2f}s"
+            f" | llm_requests={self.llm_requests} ({extra} extra, {self.llm_cancelled} cancelled)"
+        )

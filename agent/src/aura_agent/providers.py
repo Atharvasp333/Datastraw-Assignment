@@ -6,6 +6,7 @@ The LLM model name comes from LLM_MODEL and the TTS provider from TTS_PROVIDER (
 
 from __future__ import annotations
 
+from livekit.agents import NOT_GIVEN
 from livekit.plugins import cartesia, deepgram, google, sarvam
 
 from .config import Config
@@ -13,6 +14,17 @@ from .config import Config
 # --- Speech to text: Deepgram Flux multilingual (it also decides when the caller's turn ends) ---
 STT_MODEL = "flux-general-multi"
 STT_LANGUAGE_HINTS = ["en", "hi"]
+# Flux sends an early "eager" end-of-turn signal at this confidence (0.3 to 0.9). LiveKit then starts
+# the LLM before the turn is confirmed. Lower is earlier but wrongly triggers more often.
+# It must not exceed eot_threshold (EOT_THRESHOLD, default 0.8). Off by default; EAGER_END_OF_TURN=on enables it.
+STT_EAGER_EOT_THRESHOLD = 0.4
+
+# --- LLM ---
+# Gemini thinking is kept at the lowest level, since thinking adds delay before the first word.
+# "minimal" is supported by gemini-3.5-flash-lite and gemini-3.1-flash-lite. If you pick a model
+# that does not support it (for example gemini-3.8-flash), change or remove this.
+LLM_THINKING_LEVEL = "minimal"
+LLM_TEMPERATURE = 0.3
 
 # --- Text to speech ---
 # Sarvam: bulbul:v4-flash. "enhi" voices are tuned for mixed English and Hindi.
@@ -30,12 +42,19 @@ def build_stt(config: Config) -> deepgram.STTv2:
     return deepgram.STTv2(
         model=STT_MODEL,
         language_hint=STT_LANGUAGE_HINTS,
+        eot_threshold=config.eot_threshold,
+        eager_eot_threshold=STT_EAGER_EOT_THRESHOLD if config.eager_end_of_turn else NOT_GIVEN,
         api_key=config.deepgram_api_key,
     )
 
 
-def build_llm(config: Config) -> google.LLM:
-    return google.LLM(model=config.llm_model, api_key=config.google_api_key, temperature=0.3)
+def build_llm(config: Config, model: str | None = None) -> google.LLM:
+    return google.LLM(
+        model=model or config.llm_model,
+        api_key=config.google_api_key,
+        temperature=LLM_TEMPERATURE,
+        thinking_config={"thinking_level": LLM_THINKING_LEVEL},
+    )
 
 
 def build_tts(config: Config) -> sarvam.TTS | cartesia.TTS:
