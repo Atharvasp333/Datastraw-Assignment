@@ -19,13 +19,37 @@ CREATE TABLE IF NOT EXISTS orders (
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- The voices the control panel offers. The agent and the web app both read this table, so the catalogue
+-- lives in one place. Each row names the same voice on both TTS providers (TTS_PROVIDER picks which is used).
+-- Both are female voices that speak English and Hindi. Re-running this file refreshes the rows.
+CREATE TABLE IF NOT EXISTS voices (
+    key               TEXT PRIMARY KEY,
+    label             TEXT     NOT NULL,
+    description       TEXT     NOT NULL,
+    cartesia_voice_id TEXT     NOT NULL,
+    sarvam_speaker    TEXT     NOT NULL,
+    sort_order        SMALLINT NOT NULL
+);
+
+INSERT INTO voices (key, label, description, cartesia_voice_id, sarvam_speaker, sort_order) VALUES
+    -- BEGIN VOICES
+    ('voice_a', 'Voice A', 'Female. English and Hindi. Sana on Cartesia, Ishita on Sarvam.', 'e6b71342-48f1-4c70-a13a-d197b176ff24', 'ishita_enhi_customer', 1),
+    ('voice_b', 'Voice B', 'Female. English and Hindi. Jacqueline on Cartesia, Simran on Sarvam.', '9626c31c-bec5-4cca-baa8-f8ba9e84c8bc', 'simran_enhi_customer', 2)
+    -- END VOICES
+ON CONFLICT (key) DO UPDATE SET
+    label             = EXCLUDED.label,
+    description       = EXCLUDED.description,
+    cartesia_voice_id = EXCLUDED.cartesia_voice_id,
+    sarvam_speaker    = EXCLUDED.sarvam_speaker,
+    sort_order        = EXCLUDED.sort_order;
+
 -- Exactly one row: the id column can only ever be 1.
 CREATE TABLE IF NOT EXISTS settings (
     id                  SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     speed               REAL NOT NULL DEFAULT 1.0 CHECK (speed BETWEEN 0.7 AND 1.3),
     tone                TEXT NOT NULL DEFAULT 'Friendly'
                             CHECK (tone IN ('Friendly', 'Formal', 'Empathetic')),
-    voice               TEXT NOT NULL DEFAULT 'default',
+    voice               TEXT NOT NULL DEFAULT 'voice_a',
     language            TEXT NOT NULL DEFAULT 'Auto'
                             CHECK (language IN ('Auto', 'English', 'Hindi', 'Hinglish')),
     reply_length        TEXT NOT NULL DEFAULT 'Short' CHECK (reply_length IN ('Short', 'Detailed')),
@@ -35,6 +59,35 @@ CREATE TABLE IF NOT EXISTS settings (
 
 INSERT INTO settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
 
+-- Databases created before the control panel existed: the old default voice was 'default', and there was no
+-- limit on the custom instructions. These statements are safe to run again.
+ALTER TABLE settings ALTER COLUMN voice SET DEFAULT 'voice_a';
+UPDATE settings SET voice = 'voice_a' WHERE voice NOT IN (SELECT key FROM voices);
+ALTER TABLE settings DROP CONSTRAINT IF EXISTS settings_voice_fkey;
+ALTER TABLE settings ADD CONSTRAINT settings_voice_fkey FOREIGN KEY (voice) REFERENCES voices (key);
+ALTER TABLE settings DROP CONSTRAINT IF EXISTS settings_custom_instructions_length;
+ALTER TABLE settings ADD CONSTRAINT settings_custom_instructions_length CHECK (char_length(custom_instructions) <= 500);
+
+-- "Reset to default" in the panel. Every column goes back to its DEFAULT above, so the defaults live in one place.
+CREATE OR REPLACE FUNCTION reset_settings() RETURNS void
+LANGUAGE sql
+AS $$
+    UPDATE settings
+    SET speed = DEFAULT, tone = DEFAULT, voice = DEFAULT, language = DEFAULT, reply_length = DEFAULT,
+        custom_instructions = DEFAULT, updated_at = now()
+    WHERE id = 1;
+$$;
+
+-- Voice previews, made once per provider and voice by the web app, then served from here.
+CREATE TABLE IF NOT EXISTS voice_previews (
+    voice_key    TEXT        NOT NULL REFERENCES voices (key) ON DELETE CASCADE,
+    provider     TEXT        NOT NULL CHECK (provider IN ('cartesia', 'sarvam')),
+    text_hash    TEXT        NOT NULL,
+    content_type TEXT        NOT NULL,
+    audio        BYTEA       NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (voice_key, provider, text_hash)
+);
 -- Produces CALL-0001, CALL-0002, ...
 CREATE SEQUENCE IF NOT EXISTS call_number_seq;
 

@@ -252,6 +252,11 @@ class OrderDesk:
     def caller_turns(self) -> int:
         return len(self._turns)
 
+    @property
+    def recent_caller_turns(self) -> list[str]:
+        """The last two things the caller said. Used to pick the language of the "One moment" filler."""
+        return self._turns[-2:]
+
     def note_caller_turn(self, text: str) -> None:
         """Call this for every caller turn the model is about to answer, before its tools run.
 

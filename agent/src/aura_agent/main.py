@@ -10,7 +10,7 @@ import asyncio
 import logging
 import string
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from livekit import rtc
 from livekit.agents import (
@@ -35,7 +35,9 @@ from .latency import CallStats, format_latency
 from .order_desk import OrderDesk, OrderStore
 from .order_store import PostgresOrderStore
 from .prompt import CHECK_IN_INSTRUCTIONS, GOODBYE_INSTRUCTIONS
-from .providers import build_llm, build_stt, build_tts
+from .providers import apply_speech_settings, build_llm, build_stt, build_tts
+from .settings import FIELDS, Settings
+from .settings_store import LiveSettings, PostgresSettingsStore, SettingsStore, VoiceChoice
 from .speakable import speak_numbers
 from .ui_events import UiEvents, end_call, publish_conversation
 
@@ -254,9 +256,37 @@ server = AgentServer()
 
 def prewarm(proc: JobProcess) -> None:
     proc.userdata["vad"] = silero.VAD.load()
+    # Open the settings connection now, before any call, so the first read during a call is one quick query.
+    # If the database or the config is not ready, the call opens it later, as it would have anyway.
+    try:
+        store = PostgresSettingsStore(load_config().database_url)
+        store.warm()
+        proc.userdata["settings_store"] = store
+    except Exception as exc:
+        logger.warning("could not prewarm the settings connection: %s", type(exc).__name__)
 
 
 server.setup_fnc = prewarm
+
+
+def make_live_settings(
+    config: Config, session: AgentSession, aria: Aria, store: SettingsStore | None = None
+) -> LiveSettings:
+    """Keep this call's voice, speed and prompt in step with the control panel.
+
+    Reads happen in a background task with their own connection, so no reply ever waits on the database.
+    A change takes effect from the next reply: the TTS plugins copy their options per reply, and the model
+    reads the new instructions on its next request.
+    """
+
+    async def on_change(new: Settings, old: Settings, voices: Mapping[str, VoiceChoice]) -> None:
+        changed = [name for name in FIELDS if getattr(new, name) != getattr(old, name)]
+        logger.info("settings applied (%s)", ", ".join(changed) or "first load")
+        apply_speech_settings(session.tts, config.tts_provider, new, voices)
+        if new.prompt_part != old.prompt_part:
+            await aria.apply_settings(new)
+
+    return LiveSettings(store or PostgresSettingsStore(config.database_url), on_change)
 
 
 @server.rtc_session(agent_name=AGENT_NAME)
@@ -271,7 +301,13 @@ async def entrypoint(ctx: JobContext) -> None:
         sent = end_call(events, ev)
         sent.add_done_callback(lambda _t: ctx.shutdown(reason="call ended"))
 
-    await session.start(agent=Aria(desk), room=ctx.room)
+    live: LiveSettings | None = None
+    aria = Aria(desk, settings_ready=lambda: live.wait_for_first_load())
+    live = make_live_settings(config, session, aria, store=ctx.proc.userdata.get("settings_store"))
+    live.start()  # the first fetch runs while the room connects
+    ctx.add_shutdown_callback(live.aclose)
+
+    await session.start(agent=aria, room=ctx.room)
 
 
 if __name__ == "__main__":
