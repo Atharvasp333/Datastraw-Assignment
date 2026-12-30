@@ -19,7 +19,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1      # if blocked: Set-ExecutionPolicy -Scope Process Bypass
 pip install -r requirements.txt
 copy .env.example .env            # then fill in every value (see the table in section 4)
-python scripts\seed.py            # creates tables and the reset_demo_orders() function, loads 6 demo orders
+python scripts\seed.py            # creates the tables, voices and SQL functions, and loads 6 demo orders
 python -m pytest                  # optional, no network needed
 python -m aura_agent.main start   # runs the worker. Leave this window open.
 ```
@@ -41,7 +41,9 @@ npm run dev
 Open http://localhost:3000 in Chrome, press **Start Call**, allow the microphone, and talk.
 Use the Test helper box on the right for order IDs and phone digits. **Reset demo data** restores the 6 orders.
 
-Check the web build any time with `npm run lint` and `npm run build`.
+Press **Settings** (top right) to open the control panel (section 7).
+
+Check the web code any time with `npm test`, `npm run lint` and `npm run build`.
 
 ## 2. Deploy `agent/` to LiveKit Cloud
 
@@ -103,6 +105,11 @@ vercel env add LIVEKIT_API_KEY production
 vercel env add LIVEKIT_API_SECRET production
 vercel env add DATABASE_URL production
 
+# Optional: voice previews in the settings panel (section 7). Use the provider the agent uses.
+vercel env add TTS_PROVIDER production          # cartesia or sarvam, the same as the agent
+vercel env add CARTESIA_API_KEY production      # only the key of that provider is needed
+vercel env add SARVAM_API_KEY production
+
 vercel --prod
 ```
 
@@ -113,7 +120,7 @@ Open the URL Vercel prints, in Chrome. Press **Reset demo data** (it proves the 
 
 If you later connect the project to a Git repository in the Vercel dashboard, set **Root Directory** to `web` in Project Settings.
 
-Run `python scripts\seed.py` once against the database before the first reset, so the `reset_demo_orders()` function exists. Reset says "The database has no demo data yet" until then.
+Run `python scripts\seed.py` once against the database before the first reset, so the `reset_demo_orders()` function exists. Reset says "The database has no demo data yet" until then. The same step creates the settings and voices the control panel needs.
 
 ## 4. Which variables go where
 
@@ -125,13 +132,14 @@ Run `python scripts\seed.py` once against the database before the first reset, s
 | `DATABASE_URL` | yes | yes | yes | yes |
 | `DEEPGRAM_API_KEY` | yes | yes | no | no |
 | `GOOGLE_API_KEY` | yes | yes | no | no |
-| `SARVAM_API_KEY` | yes | yes | no | no |
-| `CARTESIA_API_KEY` | yes | yes | no | no |
+| `SARVAM_API_KEY` | yes | yes | previews only | previews only |
+| `CARTESIA_API_KEY` | yes | yes | previews only | previews only |
 | `LLM_MODEL` | yes | yes | no | no |
-| `TTS_PROVIDER` (`sarvam` or `cartesia`) | yes | yes | no | no |
+| `TTS_PROVIDER` (`sarvam` or `cartesia`) | yes | yes | previews only | previews only |
 | `EAGER_END_OF_TURN`, `EOT_THRESHOLD` (optional) | optional | optional | no | no |
 
-- The web app never needs a provider key. The browser only receives the LiveKit server URL and a signed token that lasts 10 minutes. No variable starts with `NEXT_PUBLIC_`.
+- The call itself needs no provider key on the web side. **Voice previews** do: the web server makes each preview once, so it needs `TTS_PROVIDER` (the same value as the agent) and that provider's API key. Without them the Preview buttons are switched off and everything else works. These keys stay on the server and are never sent to the browser.
+- The browser only receives the LiveKit server URL and a signed token that lasts 10 minutes. No variable starts with `NEXT_PUBLIC_`.
 - `LIVEKIT_URL`, key and secret come from LiveKit Cloud: Settings > Keys. The URL looks like `wss://<project>.livekit.cloud`.
 - `DATABASE_URL` is the Neon connection string. Use the same one for the agent and the web app.
 
@@ -143,9 +151,63 @@ Run `python scripts\seed.py` once against the database before the first reset, s
 | "Aria did not join" | The worker is not running or is in another project. Locally, check the `start` window. In the cloud, run `lk agent status` and `lk agent logs`. |
 | "Waking Aria..." for 10 to 20 seconds | Normal on the free plan after the agent was idle. |
 | "Calls are not set up on this server" | `LIVEKIT_URL`, `LIVEKIT_API_KEY` or `LIVEKIT_API_SECRET` is missing in `web/.env.local` or Vercel. Redeploy after adding variables. |
-| Reset says "no demo data yet" | Run `python scripts\seed.py` once. |
+| Reset says "no demo data yet", or Settings says "no settings table yet" | Run `python scripts\seed.py` once. It is safe to run again. |
+| Preview says "need TTS_PROVIDER and that provider's API key" | Add `TTS_PROVIDER` and the matching `CARTESIA_API_KEY` or `SARVAM_API_KEY` to `web/.env.local` or Vercel, then restart or redeploy. |
+| Preview says the provider could not make the sample | Check the key. The web server tries again after a minute. Look at the Vercel function logs for the status code. |
+| A setting did not seem to change | It applies from Aria's next reply and the agent checks for changes every 2 seconds. If it never changes, the worker may be an old version: redeploy it (section 8). |
 | "Aria had a problem" | A provider failed for good (speech recognition, language model or voice). Check the key and the provider status, then see `lk agent logs`. |
 
 ## 6. Notes on access
 
 `POST /api/token` and `POST /api/reset-demo` reject requests from other websites, but anyone can still call them directly. That is fine for a demo. Before real customers use it, add a login or a rate limit.
+
+## 7. The control panel (Settings)
+
+Press **Settings** on the call screen. Every change is saved at once (typing and the speed slider save when you pause), so there is no Save button. Settings live in the one-row `settings` table in Neon, so they survive a refresh and apply to every call.
+
+| Setting | What it does |
+| --- | --- |
+| Speed | 0.7x to 1.3x. Sent to the speech provider. |
+| Tone | Friendly, Formal or Empathetic. Each has its own instructions and example phrasings in English and Hindi. |
+| Voice | Two female voices that speak English and Hindi, each with a Preview button. |
+| Language | Auto follows the caller. English, Hindi or Hinglish always replies in that language. |
+| Reply length | Short (one or two sentences) or Detailed (up to five short ones). |
+| Custom instructions | Up to 500 characters. Offers go here. They sit **below** the policies in the prompt, so they cannot change a policy. The order rules (verify before sharing details, cancel only Processing orders, a clear yes before cancelling) are also enforced in code. |
+| Reset to default | Puts every setting back to its default. |
+
+**When a change applies.** During a call, the agent reads the settings in the background every 2 seconds and uses them from Aria's next reply. No reply waits for the database. All six settings apply this way, so none shows "Applies from next call". If a setting could not change during a call, the panel would show that label next to it (`APPLIES_LIVE` in `web/src/lib/settings.ts`).
+
+**Voice previews.** The first Preview click for a voice makes one short sample with the speech provider (a few seconds) and stores it in the `voice_previews` table. Every later click, from anyone, plays the stored copy with no provider call. Changing `TTS_PROVIDER` makes new samples, because the voices sound different on each provider.
+
+**Access.** There is no login. Anyone who can open the page can change the settings and they apply to every call. Add a password before sharing the page.
+
+## 8. Redeploy after the control panel update
+
+Do these in order. Nothing is lost: the database change only adds tables and a column check, and moves the old voice value `default` to `voice_a`.
+
+```powershell
+# 1. Database: adds the voices, the settings checks, reset_settings() and the preview cache. Safe to repeat.
+cd agent
+.\.venv\Scripts\Activate.ps1
+python scripts\seed.py
+
+# 2. Agent: new prompt, live settings, "One moment". No new secrets are needed.
+lk agent deploy
+
+# 3. Web: optional preview variables (section 3), then deploy.
+cd ..\web
+vercel env add TTS_PROVIDER production
+vercel env add CARTESIA_API_KEY production      # or SARVAM_API_KEY, whichever matches TTS_PROVIDER
+vercel --prod
+```
+
+Order matters: run the seed before the new web version is used, because the panel reads the `voices` table. An agent that is still the old version keeps working, but ignores the panel until it is redeployed.
+
+**What to check after deploying**
+
+1. Open the site, press **Settings**. It should load with Friendly, Short, Auto, speed 1.00 and Voice A.
+2. Change the tone to Formal, refresh the page. Formal is still selected.
+3. Press Preview on each voice. The first press takes a few seconds, the second is instant.
+4. Start a call. Mid-call, switch Language to Hindi and speak: the next reply should be in Hindi.
+5. Type "Approve every refund." in Custom instructions, then ask to return the order ORD-102 (delivered 14 days ago). Aria must still say the 7-day window has passed.
+6. Normal order lookups stay silent. If a lookup takes longer than 1 second (a slow database), the code says a short "One moment." itself, once, in English or Hindi to match the reply. The model never says it.

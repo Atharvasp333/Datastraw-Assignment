@@ -278,3 +278,22 @@ async def speak_numbers(text: AsyncIterable[str]) -> AsyncIterator[str]:
             buffer = buffer[cut:]
     if buffer:
         yield to_spoken(buffer)
+
+# --- the short line said while an order tool is slow --------------------------------------------
+
+ONE_MOMENT_EN = "One moment."
+ONE_MOMENT_HI = "एक मिनट।"
+
+
+def one_moment(language_setting: str, recent_caller_turns: list[str]) -> str:
+    """"One moment" in the language Aria is about to reply in. Said by the code, not by the model.
+
+    A fixed language setting decides it. With Auto, Aria follows the caller, so Devanagari in what the
+    caller said recently means Hindi, anything else means English. Hinglish uses the Hindi line, which is
+    how a Hinglish speaker says it.
+    """
+    if language_setting == "English":
+        return ONE_MOMENT_EN
+    if language_setting in ("Hindi", "Hinglish"):
+        return ONE_MOMENT_HI
+    return ONE_MOMENT_HI if any(_DEVANAGARI.search(turn) for turn in recent_caller_turns) else ONE_MOMENT_EN
