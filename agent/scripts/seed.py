@@ -1,7 +1,8 @@
 """Create the tables and load (or restore) the six demo orders.
 
-Safe to run again: orders are upserted, so cancelled orders return to their
-original state and all dates are recomputed from the current time.
+Safe to run again: it applies schema.sql, then calls the SQL function reset_demo_orders()
+(the same one the web app's "Reset demo data" button calls). Cancelled orders return to
+their original state and all dates are recomputed from the current time.
 Calls, handoffs and settings are left untouched.
 
 Usage (from the agent folder):  python scripts/seed.py

@@ -1,0 +1,20 @@
+# Only src/, pyproject.toml and requirements.txt are needed to build the image.
+tests/
+scripts/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Secrets never go into the image. LiveKit Cloud injects them at runtime.
+.env
+.env.*
+
+.git
+.gitignore
+.gitattributes
+.vscode/
+.idea/
+.kiro/

@@ -95,3 +95,41 @@ def test_policies_are_last_and_claim_final_authority():
 
 def test_blank_guidance_is_ignored():
     assert build_system_prompt(["", "   "]) == build_system_prompt()
+
+def test_prompt_asks_for_short_spoken_sentences_and_a_brief_acknowledgement():
+    prompt = build_system_prompt()
+    assert "about 12 words or fewer" in prompt
+    assert "very short acknowledgement in the caller's language" in prompt
+    assert '"Sure," "Got it,"' in prompt and "ठीक है" in prompt
+    assert "do not thank the caller for every answer" in prompt
+    assert "let me check" not in prompt  # Gemini wrote the tool call out as text when told to talk before it
+
+
+def test_prompt_gives_only_the_order_details_the_caller_asked_about():
+    prompt = build_system_prompt()
+    assert "Give only the order details the caller asked about" in prompt
+    assert 'For "where is my order?" say the status and when it is' in prompt
+    assert "Do not mention the item, price, payment method, courier, tracking number or" in prompt
+
+
+def test_prompt_wants_digits_because_the_code_speaks_them_in_the_right_language():
+    prompt = build_system_prompt()
+    assert 'Write numbers as digits, for example "850 rupees"' in prompt
+    assert "never spell a number out in words" in prompt
+    assert "Say times and numbers the way a person would say them" not in prompt
+
+
+def test_the_verified_lookup_result_tells_the_model_to_leave_other_details_out():
+    from datetime import datetime, timezone
+
+    import asyncio
+
+    from aura_agent.order_desk import OrderDesk
+    from aura_agent.order_store import InMemoryOrderStore
+
+    now = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
+    desk = OrderDesk(InMemoryOrderStore(now), now=lambda: now)
+    result = asyncio.run(desk.get_order_details("ORD-101", "4321"))
+    assert result.status == "verified"
+    assert "one or two short sentences" in result.instruction
+    assert "Leave out every other order detail" in result.instruction

@@ -19,7 +19,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol, TypeVar
 
@@ -163,6 +163,28 @@ def _from_now(delta: timedelta) -> str:
     return f"in about {round(hours / 24)} days"
 
 
+def order_card(order: Order) -> dict[str, Any]:
+    """What the caller's screen may show about a verified order. Never the phone digits."""
+
+    def iso(moment: datetime | None) -> str | None:
+        return moment.isoformat() if moment else None
+
+    return {
+        "order_id": order.order_id,
+        "customer_name": order.customer_name,
+        "item": order.item,
+        "value_inr": order.value_inr,
+        "payment_method": order.payment_method,
+        "status": order.status,
+        "carrier": order.carrier,
+        "tracking_id": order.tracking_id,
+        "note": order.notes,
+        "ordered_at": iso(order.ordered_at),
+        "expected_delivery_at": iso(order.expected_delivery_at),
+        "delivered_at": iso(order.delivered_at),
+    }
+
+
 def order_label(spoken: str) -> str:
     """"ORD-101" for a complete order number, else a short note. Used in logs and records."""
     digits = order_number(spoken)
@@ -204,6 +226,9 @@ class OrderDesk:
         self.failed_attempts = 0
         self.call_id: str | None = None
         self.unsaved_handoffs: list[dict[str, Any]] = []
+        # Set by the LiveKit side to show cards on the caller's screen. It gets {"type": "order", ...}
+        # after a verified lookup or a cancel, and {"type": "handoff", ...} after a handoff.
+        self.on_event: Callable[[dict[str, Any]], None] | None = None
 
         self._turns: list[str] = []
         self._verified: dict[str, str] = {}  # order_id -> customer name
@@ -282,9 +307,12 @@ class OrderDesk:
 
         self._verified[order.order_id] = order.customer_name
         self._last_verified = order.order_id
+        self._emit({"type": "order", "order": order_card(order)})
         return ToolResult(
             "verified",
-            "Answer only what the caller asked, from this data. Do not read the phone digits back.",
+            "Answer only what the caller asked, in one or two short sentences, from this data. Leave out every other "
+            "order detail (item, price, courier, tracking number, order ID) unless the caller asks for it. "
+            "Do not read the phone digits back.",
             {"order": self._order_payload(order)},
         )
 
@@ -407,6 +435,8 @@ class OrderDesk:
         self._pending_cancel = None
         changed = await self._db(lambda: self._store.cancel_if_processing(target))
         if changed:
+            cancelled = replace(order, status="Cancelled", cancelled_at=self._now())
+            self._emit({"type": "order", "order": order_card(cancelled)})
             return ToolResult(
                 "cancelled",
                 "Tell the caller the order is cancelled.",
@@ -483,6 +513,14 @@ class OrderDesk:
             text += f" Order ID given by the caller (not verified): {self._attempted_id}."
         text += f" Caller verified: {'yes' if verified else 'no'}."
 
+        card = {
+            "type": "handoff",
+            "customer_name": customer,
+            "order_id": order_id,
+            "reason": reason,
+            "summary": scrub_digits(summary),
+            "verified": verified,
+        }
         try:
             self.call_id = await self._db(
                 lambda: self._store.save_handoff(
@@ -496,12 +534,14 @@ class OrderDesk:
             )
         except DatabaseUnavailable:
             self.unsaved_handoffs.append({"reason": reason, "order_id": order_id, "verified": verified, "summary": text})
+            self._emit({**card, "saved": False})
             return ToolResult(
                 "handoff_not_saved",
                 "Tell the caller you are connecting them to a person, and that the system had a problem saving "
                 "their details, so they may need to repeat them.",
                 {"verified": verified},
             )
+        self._emit({**card, "saved": True})
         return ToolResult(
             "handoff_saved",
             "Tell the caller you are connecting them to a person now, who will have the details. "
@@ -510,6 +550,15 @@ class OrderDesk:
         )
 
     # -- plumbing ----------------------------------------------------------------------------
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        """Tell the screen. A screen problem must never break a tool call."""
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(event)
+        except Exception as exc:
+            logger.warning("could not send %s event: %s", event.get("type"), type(exc).__name__)
 
     async def _db(self, call: Callable[[], Awaitable[T]]) -> T:
         """Run a store call with a time limit. Any failure becomes DatabaseUnavailable."""
