@@ -102,3 +102,73 @@ def test_noise_without_a_reply_does_not_earn_a_second_check_in(monkeypatch):
     session = run(scenario, monkeypatch)
     assert session.said == [CHECK_IN_INSTRUCTIONS, GOODBYE_INSTRUCTIONS]
     assert session.shut_down
+
+# --- a caller who pressed Mute is not hung up on --------------------------------------------
+
+
+def run_muted(scenario, monkeypatch, muted):
+    """muted is a one-item list, so the scenario can change it while the call runs."""
+    monkeypatch.setattr(main, "CHECK_IN_WAIT_S", 0.05)
+
+    async def wrapper():
+        session = FakeSession()
+        session.user_state = "away"
+        recheck = main.handle_silence(session, is_muted=lambda: muted[0])
+        await scenario(session, recheck)
+        return session
+
+    return asyncio.run(wrapper())
+
+
+def test_silence_while_muted_starts_no_check_in(monkeypatch):
+    async def scenario(session, recheck):
+        session.emit("user_state_changed", user_state("away"))
+        await asyncio.sleep(0.3)
+
+    session = run_muted(scenario, monkeypatch, muted=[True])
+    assert session.said == []
+    assert not session.shut_down
+
+
+def test_unmuting_while_still_quiet_starts_the_check_in(monkeypatch):
+    muted = [True]
+
+    async def scenario(session, recheck):
+        session.emit("user_state_changed", user_state("away"))  # skipped: muted
+        await asyncio.sleep(0.05)
+        muted[0] = False
+        recheck()
+        await asyncio.sleep(0.3)
+
+    session = run_muted(scenario, monkeypatch, muted)
+    assert session.said == [CHECK_IN_INSTRUCTIONS, GOODBYE_INSTRUCTIONS]
+    assert session.shut_down
+
+
+def test_unmuting_after_the_caller_spoke_does_nothing(monkeypatch):
+    muted = [True]
+
+    async def scenario(session, recheck):
+        session.user_state = "listening"  # the caller is not "away"
+        muted[0] = False
+        recheck()
+        await asyncio.sleep(0.2)
+
+    session = run_muted(scenario, monkeypatch, muted)
+    assert session.said == [] and not session.shut_down
+
+
+def test_caller_is_muted_reads_the_callers_audio_track():
+    from types import SimpleNamespace
+
+    from livekit import rtc
+
+    def room(*publications):
+        participant = SimpleNamespace(track_publications={i: p for i, p in enumerate(publications)})
+        return SimpleNamespace(remote_participants={"caller": participant})
+
+    audio = rtc.TrackKind.KIND_AUDIO
+    assert main.caller_is_muted(room(SimpleNamespace(kind=audio, muted=True)))
+    assert not main.caller_is_muted(room(SimpleNamespace(kind=audio, muted=False)))
+    assert not main.caller_is_muted(room(SimpleNamespace(kind=rtc.TrackKind.KIND_VIDEO, muted=True)))
+    assert not main.caller_is_muted(SimpleNamespace(remote_participants={}))

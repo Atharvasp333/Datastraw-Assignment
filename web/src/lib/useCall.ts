@@ -1,9 +1,11 @@
 "use client";
 
 import {
+  createAudioAnalyser,
   createLocalAudioTrack,
   type LocalAudioTrack,
   type Participant,
+  type RemoteAudioTrack,
   Room,
   RoomEvent,
   Track,
@@ -37,11 +39,16 @@ export type StatusLabel = "Ready" | "Connecting" | "Waking Aria..." | "Listening
 export type Line = { id: string; role: Role; text: string; at: number; responseMs: number | null };
 export type Drafts = Partial<Record<Role, string>>;
 
+type Analyser = ReturnType<typeof createAudioAnalyser>;
+/** Whose voice the orb listens to: the caller's microphone, or Aria's audio. */
+export type LevelSource = "mic" | "agent";
+
 /** Everything that belongs to one call. A new call gets a new object, so late events from an old call are ignored. */
 type Call = {
   room: Room;
   mic: LocalAudioTrack | null;
   audioElements: HTMLMediaElement[];
+  analysers: Partial<Record<LevelSource, Analyser>>;
   timers: Set<ReturnType<typeof setTimeout>>;
   draftTimers: Partial<Record<Role, ReturnType<typeof setTimeout>>>;
   abort: AbortController;
@@ -69,6 +76,9 @@ export function useCall() {
   const [order, setOrder] = useState<OrderCardData | null>(null);
   const [handoff, setHandoff] = useState<HandoffCardData | null>(null);
   const [audioBlocked, setAudioBlocked] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [startedAt, setStartedAt] = useState<number | null>(null); // when Aria picked up
+  const [endedAt, setEndedAt] = useState<number | null>(null);
   const callRef = useRef<Call | null>(null);
 
   /** Stop everything for this call and show the final state. Safe to call more than once. */
@@ -79,6 +89,7 @@ export function useCall() {
     Object.values(call.draftTimers).forEach(clearTimeout);
     call.abort.abort();
     call.audioElements.forEach((element) => element.remove());
+    Object.values(call.analysers).forEach((analyser) => void analyser.cleanup().catch(() => {}));
     call.mic?.stop();
     void call.room.disconnect();
     if (callRef.current === call) {
@@ -88,6 +99,8 @@ export function useCall() {
       setAgentState(null);
       setDrafts({});
       setAudioBlocked(false);
+      setMuted(false);
+      setEndedAt((previous) => previous ?? Date.now());
     }
   }, []);
 
@@ -103,12 +116,16 @@ export function useCall() {
     setOrder(null);
     setHandoff(null);
     setAudioBlocked(false);
+    setMuted(false);
+    setStartedAt(null);
+    setEndedAt(null);
 
     const room = new Room({ audioCaptureDefaults: MIC_OPTIONS });
     const call: Call = {
       room,
       mic: null,
       audioElements: [],
+      analysers: {},
       timers: new Set(),
       draftTimers: {},
       abort: new AbortController(),
@@ -178,6 +195,7 @@ export function useCall() {
       setAgentState(state);
       if (!call.ready && (state === "listening" || state === "thinking" || state === "speaking")) {
         call.ready = true;
+        setStartedAt(Date.now());
         setPhase("live");
         setWaking(false);
         setNotice((current) => (current === NOTICES.waking ? null : current));
@@ -271,6 +289,11 @@ export function useCall() {
         element.style.display = "none";
         document.body.appendChild(element);
         call.audioElements.push(element);
+        try {
+          call.analysers.agent = createAudioAnalyser(track as RemoteAudioTrack);
+        } catch {
+          // No level for the orb. The call itself is fine.
+        }
       })
       .on(RoomEvent.AudioPlaybackStatusChanged, () => {
         if (isCurrent()) setAudioBlocked(!room.canPlaybackAudio);
@@ -291,6 +314,11 @@ export function useCall() {
       await room.connect(serverUrl, participantToken);
       if (call.finished) return;
       await room.localParticipant.publishTrack(mic, { source: Track.Source.Microphone });
+      try {
+        call.analysers.mic = createAudioAnalyser(mic);
+      } catch {
+        // No level for the orb. The call itself is fine.
+      }
     } catch (error) {
       if (!call.finished) finish(call, micOrConnectNotice(error));
       return;
@@ -316,6 +344,26 @@ export function useCall() {
     if (call) finish(call, null);
   }, [finish]);
 
+  const toggleMute = useCallback(async () => {
+    const call = callRef.current;
+    if (!call?.mic || call.finished) return;
+    try {
+      if (call.mic.isMuted) await call.mic.unmute();
+      else await call.mic.mute();
+      if (callRef.current === call) setMuted(call.mic.isMuted);
+    } catch {
+      // The button keeps showing the real state.
+    }
+  }, []);
+
+  /** 0 to 1, how loud the caller or Aria is right now. The orb reads it every frame, so it is not React state. */
+  const getLevel = useCallback((source: LevelSource) => {
+    const call = callRef.current;
+    if (!call || call.finished) return 0;
+    if (source === "mic" && call.mic?.isMuted) return 0;
+    return call.analysers[source]?.calculateVolume() ?? 0;
+  }, []);
+
   const enableAudio = useCallback(() => {
     const call = callRef.current;
     if (call && !call.finished) void call.room.startAudio().then(() => setAudioBlocked(!call.room.canPlaybackAudio));
@@ -339,8 +387,13 @@ export function useCall() {
     order,
     handoff,
     audioBlocked,
+    muted,
+    startedAt,
+    endedAt,
     start,
     end,
+    toggleMute,
+    getLevel,
     enableAudio,
   };
 }

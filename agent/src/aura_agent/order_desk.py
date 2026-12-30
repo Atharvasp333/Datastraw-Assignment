@@ -310,7 +310,9 @@ class OrderDesk:
         self._emit({"type": "order", "order": order_card(order)})
         return ToolResult(
             "verified",
-            "Answer only what the caller asked, from this data. Do not read the phone digits back.",
+            "Answer only what the caller asked, in one or two short sentences, from this data. Leave out every other "
+            "order detail (item, price, courier, tracking number, order ID) unless the caller asks for it. "
+            "Do not read the phone digits back.",
             {"order": self._order_payload(order)},
         )
 

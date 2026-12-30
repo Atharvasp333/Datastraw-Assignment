@@ -12,6 +12,7 @@ import string
 import sys
 from collections.abc import Callable
 
+from livekit import rtc
 from livekit.agents import (
     AgentServer,
     AgentSession,
@@ -35,6 +36,7 @@ from .order_desk import OrderDesk, OrderStore
 from .order_store import PostgresOrderStore
 from .prompt import CHECK_IN_INSTRUCTIONS, GOODBYE_INSTRUCTIONS
 from .providers import build_llm, build_stt, build_tts
+from .speakable import speak_numbers
 from .ui_events import UiEvents, end_call, publish_conversation
 
 logger = logging.getLogger("aria")
@@ -125,10 +127,16 @@ def stop_on_command_words(session: AgentSession) -> None:
             session.interrupt()
 
 
-def handle_silence(session: AgentSession, on_goodbye: Callable[[], None] | None = None) -> None:
+def handle_silence(
+    session: AgentSession,
+    on_goodbye: Callable[[], None] | None = None,
+    is_muted: Callable[[], bool] | None = None,
+) -> Callable[[], None]:
     """Check in once when the caller goes quiet, then say goodbye and end the call.
 
     on_goodbye runs just before the session shuts down, so the caller's screen can say why the call ended.
+    While is_muted() is true the caller pressed Mute on purpose, so silence is not a reason to hang up.
+    Returns a function to call when the caller unmutes: if they are still quiet, the silence check starts then.
     """
     checked_in = False
     ending = False
@@ -146,12 +154,18 @@ def handle_silence(session: AgentSession, on_goodbye: Callable[[], None] | None 
             on_goodbye()
         session.shutdown()
 
+    def _start() -> None:
+        nonlocal task
+        if is_muted is not None and is_muted():
+            return
+        if task is None or task.done():
+            task = asyncio.create_task(_check_in_then_end())
+
     @session.on("user_state_changed")
     def _on_user_state(ev: UserStateChangedEvent) -> None:
         nonlocal task
         if ev.new_state == "away":
-            if task is None or task.done():
-                task = asyncio.create_task(_check_in_then_end())
+            _start()
         elif task is not None and not ending:
             task.cancel()  # the caller is back
             task = None
@@ -162,15 +176,42 @@ def handle_silence(session: AgentSession, on_goodbye: Callable[[], None] | None 
         if isinstance(ev.item, ChatMessage) and ev.item.role == "user":
             checked_in = False  # a real reply from the caller resets the silence check
 
+    def _on_unmute() -> None:
+        if session.user_state == "away":
+            _start()
+
+    return _on_unmute
+
+
+def caller_is_muted(room: rtc.Room) -> bool:
+    """True if the caller has muted their microphone (the only other participant is the caller)."""
+    return any(
+        publication.kind == rtc.TrackKind.KIND_AUDIO and publication.muted
+        for participant in room.remote_participants.values()
+        for publication in participant.track_publications.values()
+    )
+
+
+# What the text-to-speech receives. The first two are LiveKit's defaults (kept, because setting this list
+# replaces them). The last writes numbers as words in each sentence's own language. Cartesia and Sarvam
+# would otherwise read every digit in Hindi, since their language code is fixed. See speakable.py.
+# The transcript and chat history are not affected: they keep the digits.
+TTS_TEXT_TRANSFORMS = ["filter_markdown", "filter_emoji", speak_numbers]
+
 
 def create_session(
-    config: Config, vad, store: OrderStore | None = None, events: UiEvents | None = None
+    config: Config,
+    vad,
+    store: OrderStore | None = None,
+    events: UiEvents | None = None,
+    room: rtc.Room | None = None,
 ) -> tuple[AgentSession[OrderDesk], CallStats, OrderDesk]:
     """Build the voice session with turn handling, order tools, latency logging and silence handling.
 
     The OrderDesk is also the session's userdata, so later code can read desk.records
     (every tool call with its result and duration) when it builds the call record.
     With `events` (a browser call), transcript lines and cards are also sent to the caller's screen.
+    With `room`, a muted caller is not hung up on for being silent.
     """
     redact_tool_arguments_in_logs()
     llm = build_llm(config)
@@ -181,6 +222,7 @@ def create_session(
         tts=build_tts(config),
         vad=vad,
         turn_handling=build_turn_handling(config),
+        tts_text_transforms=TTS_TEXT_TRANSFORMS,
         user_away_timeout=USER_AWAY_TIMEOUT_S,
         userdata=desk,
     )
@@ -192,13 +234,20 @@ def create_session(
     else:
         desk.on_event = events.send
         publish_conversation(session, events)
-        handle_silence(session, on_goodbye=lambda: setattr(events, "end_reason", "silence"))
+        recheck = handle_silence(
+            session,
+            on_goodbye=lambda: setattr(events, "end_reason", "silence"),
+            is_muted=(lambda: caller_is_muted(room)) if room is not None else None,
+        )
+        if room is not None:
+            room.on("track_unmuted", lambda *_args: recheck())
     return session, stats, desk
 
 
 # The browser asks for this name when it dispatches Aria (web/src/lib/agent.ts uses the same one).
 # With a name set, Aria joins only calls that ask for her, which is what a deployed worker needs.
 AGENT_NAME = "aria"
+
 
 server = AgentServer()
 
@@ -214,7 +263,7 @@ server.setup_fnc = prewarm
 async def entrypoint(ctx: JobContext) -> None:
     config = load_config()
     events = UiEvents(ctx.room)
-    session, _stats, desk = create_session(config, ctx.proc.userdata["vad"], events=events)
+    session, _stats, desk = create_session(config, ctx.proc.userdata["vad"], events=events, room=ctx.room)
 
     @session.on("close")
     def _on_close(ev: CloseEvent) -> None:
