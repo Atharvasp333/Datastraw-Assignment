@@ -15,11 +15,11 @@ export function CallRecordView({ detail }: { detail: CallDetail }) {
       <div className="space-y-2 border-b border-stone-100 px-5 py-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="font-mono text-sm font-semibold text-stone-900">{record.call_id}</span>
-          <Badge tone={record.resolution_status === "resolved" ? "good" : record.handed_off_to_human ? "warn" : "plain"}>
+          <Badge tone={record.resolution_status === "RESOLVED" ? "good" : record.handed_off_to_human ? "warn" : "plain"}>
             {label(record.resolution_status)}
           </Badge>
           <Badge>{label(record.customer_intent)}</Badge>
-          <Badge>{record.customer_sentiment ?? "-"}</Badge>
+          <Badge>{label(record.customer_sentiment)}</Badge>
           <Badge>{record.language ?? "-"}</Badge>
           {detail.ended_at === null && (
             <span title="Only the handoff was saved for this call, not its transcript.">

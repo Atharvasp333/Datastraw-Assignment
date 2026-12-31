@@ -4,6 +4,7 @@ import { RoomAgentDispatch, RoomConfiguration } from "@livekit/protocol";
 import { AccessToken } from "livekit-server-sdk";
 
 import { resolveAgentName } from "@/lib/agentName";
+import { limitRequest } from "@/lib/rateLimitRoute";
 import { isSameOrigin } from "@/lib/sameOrigin";
 
 // Starts a call: makes a one-use room name, signs a short token for the caller, and puts a request
@@ -14,6 +15,8 @@ export async function POST(request: Request) {
     return Response.json({ error: "forbidden" }, { status: 403 });
   }
 
+  const limited = await limitRequest("token", request);
+  if (limited) return limited;
   const { LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET } = process.env;
   if (!LIVEKIT_URL || !LIVEKIT_API_KEY || !LIVEKIT_API_SECRET) {
     return Response.json({ error: "not_configured" }, { status: 500 });

@@ -37,7 +37,7 @@ from .latency import CallStats, format_latency
 from .order_desk import OrderDesk, OrderStore
 from .order_store import PostgresOrderStore
 from .prompt import CHECK_IN_INSTRUCTIONS, GOODBYE_INSTRUCTIONS
-from .providers import apply_speech_settings, build_llm, build_stt, build_tts
+from .providers import apply_speech_settings, build_llm_chain, build_stt, build_tts, log_fallbacks
 from .settings import DEFAULTS, FIELDS, Settings
 from .settings_store import LiveSettings, PostgresSettingsStore, SettingsStore, VoiceChoice
 from .speakable import speak_numbers
@@ -219,7 +219,7 @@ def create_session(
     With `room`, a muted caller is not hung up on for being silent.
     """
     redact_tool_arguments_in_logs()
-    llm = build_llm(config)
+    llm = build_llm_chain(config)  # the second model is used when the first is rate limited or down
     desk = OrderDesk(store or PostgresOrderStore(config.database_url))
     session = AgentSession(
         stt=build_stt(config),
@@ -231,6 +231,7 @@ def create_session(
         user_away_timeout=USER_AWAY_TIMEOUT_S,
         userdata=desk,
     )
+    log_fallbacks(llm, session.tts)
     stats = log_reply_latency(session, llm)
     feed_desk(session, desk)
     stop_on_command_words(session)
@@ -316,7 +317,7 @@ def make_recorder(
     """The call's record-keeper: it listens to the conversation now and writes the record when the call ends.
     The model that labels the call is built only then, so a call that never gets that far costs nothing."""
     async def analyze(prompt: str) -> str:
-        return await llm_analyzer(build_llm(config))(prompt)
+        return await llm_analyzer(build_llm_chain(config))(prompt)
     recorder = CallRecorder(
         room_name=room_name,
         desk=desk,

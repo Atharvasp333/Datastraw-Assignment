@@ -12,9 +12,10 @@ export type RecordLookup = {
 const IDLE: RecordLookup = { state: "idle", detail: null };
 /**
  * Finds the record of a finished call by its room name. The agent saves it on its own, even if this tab was
- * closed, so this only reads. It keeps asking until the model's labels are in, or the time is up.
+ * closed, so this only reads. It stops as soon as the record exists, or, with `untilLabelsDone`, once the
+ * model's labels are in too. It gives up after about 25 seconds.
  */
-export function useCallRecord(roomName: string | null, active: boolean): RecordLookup {
+export function useCallRecord(roomName: string | null, active: boolean, untilLabelsDone = false): RecordLookup {
   const [lookup, setLookup] = useState<{ room: string; value: RecordLookup } | null>(null);
   useEffect(() => {
     if (!active || !roomName) return;
@@ -45,7 +46,7 @@ export function useCallRecord(roomName: string | null, active: boolean): RecordL
       }
       if (latest) {
         publish({ state: "ready", detail: latest });
-        if (isFinal(latest.analysis_status)) return;
+        if (!untilLabelsDone || isFinal(latest.analysis_status)) return;
       }
       const timedOut = Date.now() - startedAt > GIVE_UP_AFTER_MS;
       if (failures >= MAX_FAILURES) return publish({ state: "error", detail: latest });
@@ -57,7 +58,7 @@ export function useCallRecord(roomName: string | null, active: boolean): RecordL
       controller.abort();
       clearTimeout(timer);
     };
-  }, [roomName, active]);
+  }, [roomName, active, untilLabelsDone]);
   if (!active || !roomName) return IDLE;
   return lookup?.room === roomName ? lookup.value : { state: "waiting", detail: null };
 }

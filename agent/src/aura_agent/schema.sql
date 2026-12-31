@@ -118,6 +118,8 @@ CREATE INDEX IF NOT EXISTS calls_started_at_idx ON calls (started_at DESC);
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS room_name TEXT;
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS analysis_status TEXT NOT NULL DEFAULT 'pending';
 CREATE INDEX IF NOT EXISTS calls_room_name_idx ON calls (room_name);
+-- The manager marks a call as followed up from the dashboard or the call page. NULL means not followed up.
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS followed_up_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS handoffs (
     id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -179,3 +181,11 @@ BEGIN
     RETURN loaded;
 END;
 $$;
+-- A rate limit that works on Vercel: one counter per visitor (a hash of the address, never the address), route and
+-- ten-minute window, shared by every server. The web app adds one to hits per request and drops windows older than a day.
+CREATE TABLE IF NOT EXISTS rate_limits (
+    bucket       TEXT        NOT NULL,
+    window_start TIMESTAMPTZ NOT NULL,
+    hits         INTEGER     NOT NULL DEFAULT 0,
+    PRIMARY KEY (bucket, window_start)
+);

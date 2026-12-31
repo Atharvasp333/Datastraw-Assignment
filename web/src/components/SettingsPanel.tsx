@@ -18,8 +18,11 @@ import { useSettings, type SaveState } from "@/lib/useSettings";
 
 const SAVE_TEXT: Record<SaveState, string> = { idle: "", saving: "Saving...", saved: "Saved", error: "Not saved" };
 
-/** The manager's control panel: how Aria sounds and what she is told. Changes are saved as they are made. */
-export function SettingsPanel({ onClose }: { onClose: () => void }) {
+/**
+ * The manager's control panel: how Aria sounds and what she is told. Changes are saved as they are made.
+ * It is the "Voice settings" tab of /admin. (With `onClose` it is a side drawer instead.)
+ */
+export function SettingsPanel({ onClose }: { onClose?: () => void }) {
   const s = useSettings();
   const [confirmReset, setConfirmReset] = useState(false);
   const settings = s.data?.settings;
@@ -27,8 +30,12 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   return (
     <aside
       aria-label="Aria settings"
-      className="fixed inset-y-0 right-0 z-30 flex w-[22rem] max-w-full flex-col border-l border-stone-200 bg-white shadow-xl lg:static lg:z-auto lg:shadow-none"
-      onKeyDown={(event) => event.key === "Escape" && onClose()}
+      className={
+        onClose
+          ? "fixed inset-y-0 right-0 z-30 flex w-[22rem] max-w-full flex-col border-l border-stone-200 bg-white shadow-xl lg:static lg:z-auto lg:shadow-none"
+          : "mx-auto flex w-full max-w-xl flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200"
+      }
+      onKeyDown={(event) => event.key === "Escape" && onClose?.()}
     >
       <header className="flex items-center justify-between border-b border-stone-100 px-4 py-3">
         <div>
@@ -42,14 +49,16 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
             )}
           </p>
         </div>
-        <button type="button" onClick={onClose} aria-label="Close settings" className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100">
-          <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-            <path d="M6 6l12 12M18 6L6 18" />
-          </svg>
-        </button>
+        {onClose && (
+          <button type="button" onClick={onClose} aria-label="Close settings" className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100">
+            <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        )}
       </header>
 
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
+      <div className={`space-y-5 px-4 py-4 ${onClose ? "min-h-0 flex-1 overflow-y-auto" : ""}`}>
         {s.loadError && (
           <div role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-sm text-rose-900 ring-1 ring-inset ring-rose-200">
             <p className="font-semibold">Settings could not load</p>

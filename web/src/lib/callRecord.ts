@@ -35,6 +35,8 @@ export type CallDetail = {
   started_at: string | null;
   ended_at: string | null;
   analysis_status: AnalysisStatus;
+  /** When a manager marked this call as followed up, or null. */
+  followed_up_at: string | null;
 };
 export type CallListItem = {
   call_id: string;
@@ -47,6 +49,7 @@ export type CallListItem = {
   customer_sentiment: string | null;
   handed_off_to_human: boolean;
   analysis_status: AnalysisStatus;
+  followed_up_at: string | null;
 };
 export const RECORD_FIELDS = [
   "call_id",
@@ -73,6 +76,16 @@ const iso = (value: unknown): string | null => {
   const date = value instanceof Date ? value : new Date(String(value));
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 };
+/** "order status", "Order-Status" and "ORDER_STATUS" all become "ORDER_STATUS": the format of the record's codes. */
+export const asCode = (value: unknown): string | null => {
+  const raw = text(value)?.trim();
+  return raw ? raw.replace(/[\s-]+/g, "_").toUpperCase() : null;
+};
+/** "hinglish" and "HINGLISH" become "Hinglish". */
+const asTitle = (value: unknown): string | null => {
+  const raw = text(value)?.trim();
+  return raw ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase() : null;
+};
 const list = <T>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
 const object = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -82,14 +95,14 @@ export function toDetail(row: Row): CallDetail {
   return {
     record: {
       call_id: String(row.call_id),
-      customer_intent: text(row.customer_intent),
+      customer_intent: asCode(row.customer_intent),
       order_id: text(row.order_id),
       customer_verified: row.customer_verified === true,
-      resolution_status: text(row.resolution_status),
+      resolution_status: asCode(row.resolution_status),
       tools_used: list<ToolEntry>(row.tools_used),
       handed_off_to_human: row.handed_off_to_human === true,
-      language: text(row.language),
-      customer_sentiment: text(row.customer_sentiment),
+      language: asTitle(row.language),
+      customer_sentiment: asCode(row.customer_sentiment),
       voice_settings: object(row.voice_settings),
       call_summary: text(row.call_summary),
     },
@@ -97,6 +110,7 @@ export function toDetail(row: Row): CallDetail {
     started_at: iso(row.started_at),
     ended_at: iso(row.ended_at),
     analysis_status: status(row.analysis_status),
+    followed_up_at: iso(row.followed_up_at),
   };
 }
 export function toListItem(row: Row): CallListItem {
@@ -104,13 +118,14 @@ export function toListItem(row: Row): CallListItem {
     call_id: String(row.call_id),
     started_at: iso(row.started_at),
     ended_at: iso(row.ended_at),
-    customer_intent: text(row.customer_intent),
+    customer_intent: asCode(row.customer_intent),
     order_id: text(row.order_id),
-    resolution_status: text(row.resolution_status),
-    language: text(row.language),
-    customer_sentiment: text(row.customer_sentiment),
+    resolution_status: asCode(row.resolution_status),
+    language: asTitle(row.language),
+    customer_sentiment: asCode(row.customer_sentiment),
     handed_off_to_human: row.handed_off_to_human === true,
     analysis_status: status(row.analysis_status),
+    followed_up_at: iso(row.followed_up_at),
   };
 }
 /** The JSON view: the eleven fields in order, nothing else (the transcript has its own tab). */
@@ -119,17 +134,20 @@ export function recordJson(record: CallRecord): string {
   return JSON.stringify(ordered, null, 2);
 }
 const LABELS: Record<string, string> = {
-  order_status: "Order status",
-  cancel_order: "Cancel order",
-  return_or_refund: "Return or refund",
-  damaged_item: "Damaged item",
-  shipping_info: "Shipping info",
-  payment_info: "Payment info",
-  product_question: "Product question",
-  human_request: "Wants a person",
-  other: "Other",
-  handed_off: "Handed to a person",
+  ORDER_STATUS: "Order status",
+  CANCEL_ORDER: "Cancel order",
+  RETURN_OR_REFUND: "Return or refund",
+  DAMAGED_ITEM: "Damaged item",
+  SHIPPING_INFO: "Shipping info",
+  PAYMENT_INFO: "Payment info",
+  PRODUCT_QUESTION: "Product question",
+  HUMAN_REQUEST: "Wants a person",
+  OTHER: "Other",
+  HANDED_OFF: "Handed to a person",
 };
-/** "order_status" as "Order status". Unknown values are made readable, never hidden. */
-export const label = (value: string | null): string =>
-  value === null ? "-" : (LABELS[value] ?? value.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()));
+/** "ORDER_STATUS" as "Order status". Unknown values are made readable, never hidden. */
+export const label = (value: string | null): string => {
+  const code = asCode(value);
+  if (code === null) return "-";
+  return LABELS[code] ?? code.replaceAll("_", " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
+};

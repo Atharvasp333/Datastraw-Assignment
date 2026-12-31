@@ -172,14 +172,19 @@ export function useCall() {
       const response = await fetch("/api/token", { method: "POST", signal: call.abort.signal });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(body.error === "not_configured" ? "not_configured" : "token_failed");
+        throw new Error(
+          body.error === "not_configured" ? "not_configured" : response.status === 429 ? "rate_limited" : "token_failed",
+        );
       }
       ({ serverUrl, participantToken } = body);
       if (typeof body.roomName === "string" && callRef.current === call) setRoomName(body.roomName);
     } catch (error) {
       if (call.finished) return;
-      const notConfigured = error instanceof Error && error.message === "not_configured";
-      finish(call, notConfigured ? NOTICES.notConfigured : NOTICES.tokenFailed);
+      const reason = error instanceof Error ? error.message : "";
+      finish(
+        call,
+        reason === "not_configured" ? NOTICES.notConfigured : reason === "rate_limited" ? NOTICES.rateLimited : NOTICES.tokenFailed,
+      );
       return;
     } finally {
       clearTimeout(tokenTimeout);

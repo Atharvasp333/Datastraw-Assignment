@@ -38,6 +38,11 @@ export const NOTICES = {
     title: "Could not start the call",
     detail: "The server could not set up a call. Please try again in a moment.",
   },
+  rateLimited: {
+    kind: "error",
+    title: "Too many calls started",
+    detail: "Calls from this network were started too often in a short time. Wait a few minutes, then press Start Call again.",
+  },
   notConfigured: {
     kind: "error",
     title: "Calls are not set up on this server",
@@ -85,10 +90,16 @@ const PROVIDER_NAMES = {
 
 /** A provider Aria depends on failed for good, so she ended the call. */
 export function providerNotice(provider: keyof typeof PROVIDER_NAMES | null): Notice {
-  const what = provider ? `Aria's ${PROVIDER_NAMES[provider]} service` : "One of Aria's services";
+  // Aria has a backup for the language model and the voice, so for those two both have failed by now.
+  const what =
+    provider === "llm" || provider === "tts"
+      ? `Aria's ${PROVIDER_NAMES[provider]} service and its backup`
+      : provider
+        ? `Aria's ${PROVIDER_NAMES[provider]} service`
+        : "One of Aria's services";
   return {
     kind: "error",
     title: "Aria had a problem",
-    detail: `${what} stopped working, so the call ended. Please press Start Call to try again.`,
+    detail: `${what} stopped working, so the call ended. Please press Start Call to try again in a minute.`,
   };
 }
