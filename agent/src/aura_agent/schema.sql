@@ -111,6 +111,13 @@ CREATE TABLE IF NOT EXISTS calls (
 );
 
 CREATE INDEX IF NOT EXISTS calls_started_at_idx ON calls (started_at DESC);
+-- Call records (added later, so these are ALTERs: the live database keeps its rows).
+-- room_name is how the caller's browser finds its own record after the call. analysis_status says whether the
+-- model's labels are in yet: 'pending' (facts saved, labels not yet), 'done' (all labels from the model) or
+-- 'fallback' (some or all labels come from the code because the model's answer was unusable).
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS room_name TEXT;
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS analysis_status TEXT NOT NULL DEFAULT 'pending';
+CREATE INDEX IF NOT EXISTS calls_room_name_idx ON calls (room_name);
 
 CREATE TABLE IF NOT EXISTS handoffs (
     id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

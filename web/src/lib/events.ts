@@ -25,6 +25,9 @@ export type HandoffCardData = {
 };
 
 export type Provider = "stt" | "llm" | "tts";
+/** Why the agent ended the call: the caller hung up, was silent, said goodbye, or something failed. */
+export type EndReason = "ended" | "silence" | "goodbye" | "error";
+const END_REASONS: readonly unknown[] = ["ended", "silence", "goodbye", "error"];
 
 export type AuraEvent =
   | {
@@ -37,7 +40,7 @@ export type AuraEvent =
     }
   | { type: "order"; order: OrderCardData }
   | ({ type: "handoff" } & HandoffCardData)
-  | { type: "call_ended"; reason: "ended" | "silence" | "error"; provider?: Provider | null };
+  | { type: "call_ended"; reason: EndReason; provider?: Provider | null };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -89,11 +92,11 @@ export function parseEvent(raw: string): AuraEvent | null {
       }
       return null;
     case "call_ended":
-      if (value.reason === "ended" || value.reason === "silence" || value.reason === "error") {
+      if (END_REASONS.includes(value.reason)) {
         const provider = value.provider;
         return {
           type: "call_ended",
-          reason: value.reason,
+          reason: value.reason as EndReason,
           provider: provider === "stt" || provider === "llm" || provider === "tts" ? provider : null,
         };
       }

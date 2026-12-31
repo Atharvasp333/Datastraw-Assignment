@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { RoomAgentDispatch, RoomConfiguration } from "@livekit/protocol";
 import { AccessToken } from "livekit-server-sdk";
 
-import { AGENT_NAME } from "@/lib/agent";
+import { resolveAgentName } from "@/lib/agentName";
 import { isSameOrigin } from "@/lib/sameOrigin";
 
 // Starts a call: makes a one-use room name, signs a short token for the caller, and puts a request
@@ -19,6 +19,9 @@ export async function POST(request: Request) {
     return Response.json({ error: "not_configured" }, { status: 500 });
   }
 
+  const agentName = resolveAgentName();
+  if (!agentName) return Response.json({ error: "bad_agent_name" }, { status: 500 });
+
   try {
     const id = randomUUID().slice(0, 8);
     const roomName = `call-${id}`;
@@ -30,7 +33,7 @@ export async function POST(request: Request) {
     token.addGrant({ roomJoin: true, room: roomName, canPublish: true, canSubscribe: true });
     // Dispatch from the token works because every call gets a brand-new room.
     token.roomConfig = new RoomConfiguration({
-      agents: [new RoomAgentDispatch({ agentName: AGENT_NAME })],
+      agents: [new RoomAgentDispatch({ agentName })],
     });
 
     return Response.json(
