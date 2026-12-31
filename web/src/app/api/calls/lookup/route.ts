@@ -1,8 +1,9 @@
 import { connection } from "next/server";
-import { callsFailure } from "@/app/api/calls/route";
+import { dbFailure } from "@/lib/apiErrors";
 import { isRoomName } from "@/lib/callRecord";
 import { findCallByRoom } from "@/lib/callsDb";
 import { getSql } from "@/lib/db";
+
 // The record of the call that was held in a room. The call screen asks for it after a call ends, and keeps
 // asking for a few seconds, because the agent writes the record just after the caller leaves.
 export async function GET(request: Request) {
@@ -14,6 +15,6 @@ export async function GET(request: Request) {
     if (!call) return Response.json({ error: "not_found" }, { status: 404 });
     return Response.json(call, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    return callsFailure(error);
+    return dbFailure("lookup route", error);
   }
 }

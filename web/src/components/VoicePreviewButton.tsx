@@ -11,6 +11,7 @@ const ERRORS: Record<string, string> = {
   previews_unavailable: "Previews need TTS_PROVIDER and that provider's API key on this server.",
   preview_failed: "The speech provider could not make the sample. Try again in a minute.",
   unknown_voice: "That voice is not in the list any more.",
+  rate_limited: "Too many previews from this network. Wait a few minutes and try again.",
   not_seeded: "Run python scripts\\seed.py once so the voices exist.",
   db_unavailable: "Could not reach the database. Try again in a moment.",
 };

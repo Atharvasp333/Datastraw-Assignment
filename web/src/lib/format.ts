@@ -23,3 +23,13 @@ const REASONS: Record<string, string> = {
 };
 
 export const formatReason = (reason: string) => REASONS[reason] ?? reason.replaceAll("_", " ");
+/** 0.4286 as "43%". null (nothing to divide by) as "-". */
+export const formatPercent = (value: number | null) => (value === null ? "-" : `${Math.round(value * 100)}%`);
+
+/** 125 as "2m 05s" and 42 as "42s". null as "-". */
+export function formatDuration(seconds: number | null): string {
+  if (seconds === null) return "-";
+  const whole = Math.round(seconds);
+  const minutes = Math.floor(whole / 60);
+  return minutes > 0 ? `${minutes}m ${String(whole % 60).padStart(2, "0")}s` : `${whole}s`;
+}

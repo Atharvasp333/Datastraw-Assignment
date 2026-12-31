@@ -2,6 +2,7 @@ import { connection } from "next/server";
 
 import { NotConfigured, classifyDbError, getSql } from "@/lib/db";
 import { findVoice, getCachedPreview, storePreview } from "@/lib/previewDb";
+import { limitRequest } from "@/lib/rateLimitRoute";
 import { PREVIEW_TEXT, PreviewError, activeProvider, generatePreview, textHash, type PreviewAudio } from "@/lib/voicePreview";
 
 // One sample per voice and provider. The first request makes it (one call to the speech provider) and stores
@@ -22,6 +23,8 @@ const audioResponse = ({ contentType, audio }: PreviewAudio) =>
 
 export async function GET(request: Request) {
   await connection(); // per request, never at build time
+  const limited = await limitRequest("preview", request);
+  if (limited) return limited;
   const key = new URL(request.url).searchParams.get("voice") ?? "";
   const provider = activeProvider();
   if (!provider) return Response.json({ error: "previews_unavailable" }, { status: 503 });

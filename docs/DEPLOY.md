@@ -41,7 +41,7 @@ npm run dev
 Open http://localhost:3000 in Chrome, press **Start Call**, allow the microphone, and talk.
 Use the Test helper box on the right for order IDs and phone digits. **Reset demo data** restores the 6 orders.
 
-Press **Settings** (top right) to open the control panel (section 7).
+Press **Manager view** (top right) to open `/admin` in a new tab: the Dashboard, the Calls list and the Voice settings control panel (sections 7, 11 and 13). Use the page address `http://localhost:3000/admin` directly if you prefer.
 
 Check the web code any time with `npm test`, `npm run lint` and `npm run build`.
 
@@ -137,6 +137,8 @@ Run `python scripts\seed.py` once against the database before the first reset, s
 | `LLM_MODEL` | yes | yes | no | no |
 | `TTS_PROVIDER` (`sarvam` or `cartesia`) | yes | yes | previews only | previews only |
 | `EAGER_END_OF_TURN`, `EOT_THRESHOLD` (optional) | optional | optional | no | no |
+| `FALLBACK_LLM_MODEL` (optional, section 13) | optional | optional | no | no |
+| `FALLBACK_TTS` (optional, section 13) | optional | optional | no | no |
 | `AGENT_NAME` (local testing only, see section 9) | `agent/.env.local` only | **never** | `web/.env.local` only | **never** |
 
 - The call itself needs no provider key on the web side. **Voice previews** do: the web server makes each preview once, so it needs `TTS_PROVIDER` (the same value as the agent) and that provider's API key. Without them the Preview buttons are switched off and everything else works. These keys stay on the server and are never sent to the browser.
@@ -156,15 +158,19 @@ Run `python scripts\seed.py` once against the database before the first reset, s
 | Preview says "need TTS_PROVIDER and that provider's API key" | Add `TTS_PROVIDER` and the matching `CARTESIA_API_KEY` or `SARVAM_API_KEY` to `web/.env.local` or Vercel, then restart or redeploy. |
 | Preview says the provider could not make the sample | Check the key. The web server tries again after a minute. Look at the Vercel function logs for the status code. |
 | A setting did not seem to change | It applies from Aria's next reply and the agent checks for changes every 2 seconds. If it never changes, the worker may be an old version: redeploy it (section 8). |
-| "Aria had a problem" | A provider failed for good (speech recognition, language model or voice). Check the key and the provider status, then see `lk agent logs`. |
+| "Aria had a problem" | A provider failed for good: speech recognition, or the language model or voice **and** its backup (section 13). Check the keys and the provider status, then see `lk agent logs`. |
+| "Too many calls started" | The rate limit: more than 30 call starts from one address in 10 minutes. Wait a few minutes. See section 13. |
+| Dashboard or Calls says the database is missing columns | Run `python scripts\seed.py` once. It adds the new columns and the `rate_limits` table, and is safe to repeat. |
+| Dashboard says "No calls in this period yet" | Only calls whose record was saved are counted. Make a call, end it, wait a few seconds, or choose "All time". |
 
 ## 6. Notes on access
 
-`POST /api/token` and `POST /api/reset-demo` reject requests from other websites, but anyone can still call them directly. That is fine for a demo. Before real customers use it, add a login or a rate limit.
+`POST /api/token`, `POST /api/reset-demo`, `PUT /api/settings` and `POST /api/calls/<id>/follow-up` reject requests from other websites, but anyone can still call them directly. `POST /api/token` and `GET /api/voice-preview` also have a rate limit (section 13). That is fine for a demo.
+**There is no manager login.** Anyone who knows the address of `/admin` can read every call transcript, change the voice settings, mark follow-ups and press Reset demo data. Add a login before real customers use it. The app has no login code. Access control at the hosting level would also cover the customer view, so a login for only /admin still has to be written.
 
 ## 7. The control panel (Settings)
 
-Press **Settings** on the call screen. Every change is saved at once (typing and the speed slider save when you pause), so there is no Save button. Settings live in the one-row `settings` table in Neon, so they survive a refresh and apply to every call.
+Open **Manager view** from the call screen (or go to `/admin`) and choose the **Voice settings** tab. It opens in its own tab, so a live call keeps running. Every change is saved at once (typing and the speed slider save when you pause), so there is no Save button. Settings live in the one-row `settings` table in Neon, so they survive a refresh and apply to every call.
 
 | Setting | What it does |
 | --- | --- |
@@ -239,8 +245,9 @@ Every call is saved when it ends. The agent writes the record itself, so it is s
 - **Code fills what it knows**: the order, verification, tools, handoff and voice settings. **The model gives only five labels**: intent, sentiment, language, resolution and summary. Each must be one of a fixed list (`INTENTS`, `SENTIMENTS`, `LANGUAGES`, `RESOLUTIONS` in `call_record.py`). A missing, slow or invalid answer keeps the code's own label for that field, so a record is always complete. A handoff always shows `handed_off`.
 - **Two writes**: first the facts (with automatic labels, `analysis_status = pending`), then the model's labels (`done`, or `fallback` if any came from the code). The model gets about 6 seconds.
 - **Phone digits are hidden** in everything that is stored or sent to the model, whether written ("9876543210", "९८७६५...") or spoken ("four three two one"). Order IDs such as `ORD-101` and tracking IDs such as `BD-982103` stay. Hiding errs on the side of too much (an order number said right before the phone digits is hidden too).
-- **After a call**, the call screen replaces the live transcript with the saved record: tabs Transcript, Tools and JSON. The JSON tab shows exactly the eleven record fields. It takes a few seconds to appear, because the model is asked after the call.
-- **`/admin`** lists past calls, newest first (most recent 100). Click one to open it at `/admin/CALL-0001`. **Reset demo data keeps all call history**: it only restores the six demo orders.
+- **After a call**, the customer screen shows a **View call record** link (a few seconds after the call, once the record is saved). It opens `/admin/CALL-0001` in a new tab: labels, then tabs Transcript, Tools and JSON. The JSON tab shows exactly the eleven record fields. The labels can take a few more seconds, because the model is asked after the call.
+- **Record format.** Codes are in capitals: `customer_intent` such as `CANCEL_ORDER`, `resolution_status` such as `RESOLVED`, `customer_sentiment` such as `NEUTRAL`. `language` is `English`, `Hindi` or `Hinglish`. `voice_settings` is `{speed, tone, reply_length}` such as tone `Empathetic`, reply length `Short`. Records saved before this change had lower-case codes. The manager view shows them in capitals too, and the stored rows are left as they were.
+- **The Calls tab** (`/admin/calls`) lists past calls, newest first (most recent 100), with a date filter and a reason filter. **Reset demo data keeps all call history**: it only restores the six demo orders.
 - **There is no login on `/admin` or on `/api/calls`.** Anyone who knows the address can read the records. Transcripts have phone digits hidden, but they still hold what callers said. Add a password before real customers use it.
 - Calls that were handed to a person before records existed show "handoff only": only the handoff was saved for them.
 - The agent waits up to 30 seconds at shutdown for the record to finish (`SHUTDOWN_TIMEOUT_S` in `main.py`). LiveKit's default is 10.
@@ -269,3 +276,54 @@ Run the database step first: the new web version and the new agent both use the 
 6. Say "thank you" and, while Aria says goodbye, keep talking. She stops and the call continues.
 7. Press Reset demo data on the call screen, then open `/admin`. All calls are still listed.
 8. Close the browser tab in the middle of a call. After a few seconds `/admin` still shows that call, with `abandoned` or the labels from what was said.
+
+## 13. Backups, rate limit, dashboard: the final update
+### Backups when a provider is rate limited or down
+- **LLM.** `LLM_MODEL` is used first. If a request fails (rate limit, outage or timeout), LiveKit's FallbackAdapter tries the second model for that request. The default second model is Sarvam (`sarvam-105b-conversations`) when the first is Gemini, and Gemini (`gemini-3.5-flash-lite`) when the first is Sarvam. Set `FALLBACK_LLM_MODEL=<model id>` to choose another, or `off`.
+- **Voice.** `TTS_PROVIDER` is used first, then the other provider (Cartesia or Sarvam). It speaks the same voice choice (A or B) and the same speed from the control panel. Set `FALLBACK_TTS=sarvam|cartesia|off` to change it.
+- **No new keys.** All of these use the keys the agent already needs. A wrong `FALLBACK_TTS` stops the worker at start with a message.
+- **Both failed.** The call ends and the customer's screen says which service and its backup stopped working, and to try again in a minute. Speech to text (Deepgram) has no backup.
+- **A cost to know.** While a voice provider is failing, LiveKit now and then synthesises a short phrase on it to see if it has recovered. Those are provider requests.
+- The worker log says when a provider is skipped or is back (`language model ... failing, using the backup`).
+- The model that labels the call afterwards uses the same backup chain and gets up to 12 seconds.
+### Rate limit
+`POST /api/token` allows 30 requests per visitor address per 10 minutes, and `GET /api/voice-preview` 60. Over the limit the answer is 429 with `Retry-After`, and the call screen says "Too many calls started".
+- The count lives in the Neon table `rate_limits` (one row per hashed address, route and 10-minute window), because Vercel runs each request in its own short-lived server and a memory counter would not be shared. The address comes from Vercel's `x-real-ip` header, which visitors cannot forge. The table holds a hash, not the address, and rows older than a day are deleted now and then.
+- If the database cannot be reached, the limit is skipped and the request goes ahead, so a limiter problem never stops a call.
+- Visitors behind one shared address (an office) share the count. Change `LIMITS` in `web/src/lib/rateLimit.ts` to adjust it.
+### Manager dashboard
+`/admin` is built from the saved call records. The browser downloads one row per call (with Aria's reply times and whether the call cancelled an order, worked out in the database) and `web/src/lib/dashboard.ts` does every calculation, so each number has a test. It refreshes every 10 seconds while the tab is visible.
+- **Cards.** Calls handled; resolved and handed-to-a-person shares of those calls; cancellations (calls where `cancel_order` answered "cancelled"); average call length (end minus start of the saved record); median of Aria's reply times across all calls.
+- **Charts.** Top call reasons (click one to open the Calls tab filtered to it), language mix, sentiment, calls per day (days follow your browser's time zone).
+- **Follow-up list.** Calls handed to a person, with resolution `UNRESOLVED`, or with `NEGATIVE` sentiment, newest first, with why, order ID and time. **Open call** shows it, **Mark followed up** records it in `calls.followed_up_at` (undo is on the same button). Followed-up calls are hidden from the list, with a link to show them.
+- **Date filter.** Today, 7 days, All time. Today starts at midnight in your time zone.
+- Calls from before records existed (a handoff row with no transcript) are not counted.
+### Check that no key leaked
+```powershell
+cd agent
+python scripts\check_secrets.py
+```
+It reads the real values from your `.env` files, then looks for them in the built browser bundle (`web/.next/static`, build first with `npm run build`) and in every file git would commit. It also checks that `.gitignore` covers the env files and that both `.env.example` files hold no values. It prints file names and variable names, never a secret. It runs as part of `python -m pytest` too.
+### Redeploy
+Only additive database changes: one column on `calls` (`followed_up_at`) and one new table (`rate_limits`). Nothing is dropped.
+```powershell
+# 1. Database (also restores the six demo orders; call history is kept)
+cd agent
+.\.venv\Scripts\Activate.ps1
+python scripts\seed.py
+# 2. Agent: backups, record format. No new secrets are needed. Do NOT add AGENT_NAME.
+lk agent deploy
+# 3. Web: manager view, dashboard, rate limit
+cd ..\web
+vercel --prod
+```
+Run step 1 first: the dashboard and the follow-up button need the new column, and the rate limiter needs its table (without it the limiter is skipped and the dashboard says the columns are missing).
+**What to check after deploying**
+1. Open the live site. There is no Settings button. A **Manager view** link opens `/admin` in a new tab.
+2. Start a call in the first tab. In the second tab go to **Voice settings**, change the tone or speed. Aria's next reply uses it, and the call was not interrupted.
+3. Say "thank you". After the goodbye the call ends and a **View call record** link appears. It opens the call with Transcript, Tools and JSON. In the JSON, the intent is like `CANCEL_ORDER`, status like `RESOLVED`, sentiment like `NEUTRAL`, `language` is `Hinglish` (or English or Hindi), and `voice_settings` holds `speed`, `tone` and `reply_length`.
+4. Open **Dashboard**. The new call appears within about 10 seconds with no reload. Switch Today, 7 days and All time. Click a reason: the Calls tab opens filtered to it.
+5. Make a call that ends in a handoff (ORD-106, say it arrived damaged). It shows in **Needs follow-up** with the reason, the order and the time. Open it, press **Mark followed up**, and it leaves the list.
+6. Press Reset demo data, then check the Calls tab. Every call is still there.
+7. Press Start Call 31 times quickly from one network, or call `POST /api/token` in a loop: the 31st gets "Too many calls started". Wait ten minutes, or use another network, to try again.
+8. To test a backup safely, set `FALLBACK_TTS=off` and compare. To test the failure path on purpose, put a wrong `GOOGLE_API_KEY` in a local `.env` with `FALLBACK_LLM_MODEL` unset: the call should continue on Sarvam, and the worker log shows `failing, using the backup`.

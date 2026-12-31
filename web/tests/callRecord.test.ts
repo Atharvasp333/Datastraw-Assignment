@@ -7,14 +7,14 @@ const ROW = {
   call_id: "CALL-0007",
   started_at: new Date("2026-01-15T12:00:00Z"),
   ended_at: "2026-01-15T12:03:00.000Z",
-  customer_intent: "order_status",
+  customer_intent: "order_status", // an older record, saved in lower case: it is shown in the record format
   order_id: "ORD-101",
   customer_verified: true,
-  resolution_status: "resolved",
+  resolution_status: "RESOLVED",
   tools_used: [{ tool: "get_order_details", called_at: "2026-01-15T12:01:00Z", duration_ms: 12, arguments: {}, result_status: "verified", result: {} }],
   handed_off_to_human: false,
   language: "Hinglish",
-  customer_sentiment: "positive",
+  customer_sentiment: "POSITIVE",
   voice_settings: { speed: 1, tone: "Friendly", reply_length: "Short" },
   call_summary: "Asked where the serum is.",
   transcript: [{ role: "caller", text: "hi", timestamp: "2026-01-15T12:00:01.000+00:00", response_ms: null }],
@@ -33,8 +33,13 @@ test("the JSON view has exactly the eleven record fields, in order, and no trans
   assert.ok(!("transcript" in parsed) && !("room_name" in parsed) && !("phone" in parsed));
 });
 
-test("a database row becomes a detail with ISO dates", () => {
-  const detail = toDetail(ROW);
+test("a database row becomes a detail with ISO dates and the record's code format", () => {
+  const detail = toDetail({ ...ROW, language: "hinglish", customer_sentiment: "positive", followed_up_at: "2026-01-16T09:00:00Z" });
+  assert.equal(detail.record.customer_intent, "ORDER_STATUS");
+  assert.equal(detail.record.resolution_status, "RESOLVED");
+  assert.equal(detail.record.customer_sentiment, "POSITIVE");
+  assert.equal(detail.record.language, "Hinglish");
+  assert.equal(detail.followed_up_at, "2026-01-16T09:00:00.000Z");
   assert.equal(detail.started_at, "2026-01-15T12:00:00.000Z");
   assert.equal(detail.ended_at, "2026-01-15T12:03:00.000Z");
   assert.equal(detail.analysis_status, "done");
@@ -75,9 +80,11 @@ test("pending is the only status that is not final", () => {
 });
 
 test("labels are readable, and unknown values are still shown", () => {
+  assert.equal(label("ORDER_STATUS"), "Order status");
   assert.equal(label("order_status"), "Order status");
-  assert.equal(label("handed_off"), "Handed to a person");
-  assert.equal(label("something_new"), "Something new");
+  assert.equal(label("HANDED_OFF"), "Handed to a person");
+  assert.equal(label("SOMETHING_NEW"), "Something new");
+  assert.equal(label("NEUTRAL"), "Neutral");
   assert.equal(label(null), "-");
 });
 

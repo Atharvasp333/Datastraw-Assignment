@@ -32,6 +32,9 @@ REQUIRED_VARS: tuple[str, ...] = (
 TTS_PROVIDERS: tuple[str, ...] = ("sarvam", "cartesia")
 
 # Optional settings, used by providers.py and main.py:
+#   FALLBACK_LLM_MODEL=<model id>|off   the second LLM, used when the first is rate limited or down (default: Sarvam
+#                                       if LLM_MODEL is a Gemini model, Gemini if it is a Sarvam model)
+#   FALLBACK_TTS=sarvam|cartesia|off    the second voice provider (default: whichever TTS_PROVIDER is not)
 #   EAGER_END_OF_TURN=on|off   (default off)
 #   EOT_THRESHOLD=0.5 to 0.9   (default 0.8) how sure Deepgram Flux must be that the caller finished
 _ON = {"on", "true", "1", "yes"}
@@ -40,6 +43,11 @@ DEFAULT_EOT_THRESHOLD = 0.8
 EOT_THRESHOLD_RANGE = (0.5, 0.9)  # Deepgram allows up to 1.0, but 1.0 stops Flux ending turns at all
 
 
+# The second LLM when FALLBACK_LLM_MODEL is not set: the other provider from the first one. Both keys are already
+# required above, so no new key is needed.
+DEFAULT_FALLBACK_SARVAM_MODEL = "sarvam-105b-conversations"
+DEFAULT_FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
+_NO_FALLBACK = {"off", "none", "false", "no", "0"}
 class ConfigError(RuntimeError):
     """Raised when the environment is missing a variable or has a bad value."""
 
@@ -58,6 +66,8 @@ class Config:
     tts_provider: str
     eager_end_of_turn: bool = False
     eot_threshold: float = DEFAULT_EOT_THRESHOLD
+    fallback_llm_model: str | None = None  # None: no second LLM
+    fallback_tts_provider: str | None = None  # None: no second voice
 
     def __repr__(self) -> str:
         # Keep secrets out of logs and tracebacks.
@@ -123,6 +133,26 @@ def require(names: Sequence[str], env: Mapping[str, str] | None = None) -> dict[
     return values
 
 
+def _fallback_llm_model(source: Mapping[str, str], primary: str) -> str | None:
+    raw = (source.get("FALLBACK_LLM_MODEL") or "").strip()
+    if raw.lower() in _NO_FALLBACK:
+        return None
+    if raw:
+        return raw
+    if primary.lower().startswith("sarvam"):
+        return DEFAULT_FALLBACK_GEMINI_MODEL
+    return DEFAULT_FALLBACK_SARVAM_MODEL
+def _fallback_tts_provider(source: Mapping[str, str], primary: str) -> str | None:
+    raw = (source.get("FALLBACK_TTS") or "").strip().lower()
+    if raw in _NO_FALLBACK:
+        return None
+    if not raw:
+        return next(name for name in TTS_PROVIDERS if name != primary)
+    if raw not in TTS_PROVIDERS:
+        raise ConfigError(f"FALLBACK_TTS must be {' or '.join(TTS_PROVIDERS)} or off, got {raw!r}.")
+    if raw == primary:
+        raise ConfigError("FALLBACK_TTS must be a different provider from TTS_PROVIDER, or off.")
+    return raw
 def load_config(env: Mapping[str, str] | None = None) -> Config:
     """Load and validate every variable the agent needs."""
     values = require(REQUIRED_VARS, env)
@@ -147,6 +177,9 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
     if not low <= eot_threshold <= high:
         raise ConfigError(f"EOT_THRESHOLD must be a number from {low} to {high}, got {eot_raw!r}.")
 
+    llm_model = values["LLM_MODEL"]
+    fallback_llm_model = _fallback_llm_model(source, llm_model)
+    fallback_tts_provider = _fallback_tts_provider(source, provider)
     return Config(
         livekit_url=values["LIVEKIT_URL"],
         livekit_api_key=values["LIVEKIT_API_KEY"],
@@ -160,4 +193,6 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         tts_provider=provider,
         eager_end_of_turn=eager_raw in _ON,
         eot_threshold=eot_threshold,
+        fallback_llm_model=fallback_llm_model,
+        fallback_tts_provider=fallback_tts_provider,
     )
