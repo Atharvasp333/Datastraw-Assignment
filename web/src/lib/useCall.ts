@@ -18,7 +18,7 @@ import {
   TRANSCRIPTION_FINAL_ATTRIBUTE,
   TRANSCRIPTION_TOPIC,
 } from "./agent";
-import { type HandoffCardData, type OrderCardData, parseEvent } from "./events";
+import { type EndReason, type HandoffCardData, type OrderCardData, parseEvent } from "./events";
 import { type Notice, NOTICES, micNotice, providerNotice } from "./notices";
 
 // The browser's own echo cancellation, noise suppression and gain control, switched on for the microphone.
@@ -53,7 +53,7 @@ type Call = {
   draftTimers: Partial<Record<Role, ReturnType<typeof setTimeout>>>;
   abort: AbortController;
   ready: boolean; // Aria has joined and is listening, thinking or speaking
-  endReason: "ended" | "silence" | "error" | null; // set when the agent told us why the call ended
+  endReason: EndReason | null; // set when the agent told us why the call ended
   finished: boolean;
 };
 
@@ -79,6 +79,7 @@ export function useCall() {
   const [muted, setMuted] = useState(false);
   const [startedAt, setStartedAt] = useState<number | null>(null); // when Aria picked up
   const [endedAt, setEndedAt] = useState<number | null>(null);
+  const [roomName, setRoomName] = useState<string | null>(null); // the call's room: how its saved record is found
   const callRef = useRef<Call | null>(null);
 
   /** Stop everything for this call and show the final state. Safe to call more than once. */
@@ -119,6 +120,7 @@ export function useCall() {
     setMuted(false);
     setStartedAt(null);
     setEndedAt(null);
+    setRoomName(null);
 
     const room = new Room({ audioCaptureDefaults: MIC_OPTIONS });
     const call: Call = {
@@ -173,6 +175,7 @@ export function useCall() {
         throw new Error(body.error === "not_configured" ? "not_configured" : "token_failed");
       }
       ({ serverUrl, participantToken } = body);
+      if (typeof body.roomName === "string" && callRef.current === call) setRoomName(body.roomName);
     } catch (error) {
       if (call.finished) return;
       const notConfigured = error instanceof Error && error.message === "not_configured";
@@ -203,7 +206,7 @@ export function useCall() {
     };
 
     let agentLeftTimer: ReturnType<typeof setTimeout> | undefined;
-    const endedBy = (reason: "ended" | "silence" | "error", provider?: "stt" | "llm" | "tts" | null) => {
+    const endedBy = (reason: EndReason, provider?: "stt" | "llm" | "tts" | null) => {
       call.endReason = reason;
       finish(
         call,
@@ -390,6 +393,7 @@ export function useCall() {
     muted,
     startedAt,
     endedAt,
+    roomName,
     start,
     end,
     toggleMute,

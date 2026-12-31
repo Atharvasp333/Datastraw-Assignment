@@ -1,8 +1,5 @@
-// Names shared with the Python agent. Keep them identical to agent/src/aura_agent/main.py (AGENT_NAME)
-// and agent/src/aura_agent/ui_events.py (TOPIC).
-
-/** The name Aria registers under. The token asks LiveKit for exactly this agent. */
-export const AGENT_NAME = "aria";
+// Names shared with the Python agent. Keep them identical to agent/src/aura_agent/ui_events.py (TOPIC).
+// The agent's own name is not here: it comes from the AGENT_NAME variable (see agentName.ts).
 
 /** Text-stream topic carrying transcript lines, order and handoff cards, and the call end. */
 export const EVENTS_TOPIC = "aura.events";

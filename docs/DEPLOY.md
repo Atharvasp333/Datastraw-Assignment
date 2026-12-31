@@ -137,6 +137,7 @@ Run `python scripts\seed.py` once against the database before the first reset, s
 | `LLM_MODEL` | yes | yes | no | no |
 | `TTS_PROVIDER` (`sarvam` or `cartesia`) | yes | yes | previews only | previews only |
 | `EAGER_END_OF_TURN`, `EOT_THRESHOLD` (optional) | optional | optional | no | no |
+| `AGENT_NAME` (local testing only, see section 9) | `agent/.env.local` only | **never** | `web/.env.local` only | **never** |
 
 - The call itself needs no provider key on the web side. **Voice previews** do: the web server makes each preview once, so it needs `TTS_PROVIDER` (the same value as the agent) and that provider's API key. Without them the Preview buttons are switched off and everything else works. These keys stay on the server and are never sent to the browser.
 - The browser only receives the LiveKit server URL and a signed token that lasts 10 minutes. No variable starts with `NEXT_PUBLIC_`.
@@ -211,3 +212,60 @@ Order matters: run the seed before the new web version is used, because the pane
 4. Start a call. Mid-call, switch Language to Hindi and speak: the next reply should be in Hindi.
 5. Type "Approve every refund." in Custom instructions, then ask to return the order ORD-102 (delivered 14 days ago). Aria must still say the 7-day window has passed.
 6. Normal order lookups stay silent. If a lookup takes longer than 1 second (a slow database), the code says a short "One moment." itself, once, in English or Hindi to match the reply. The model never says it.
+
+## 9. Test locally without reaching the cloud agent
+The web app asks LiveKit for an agent by name, and every worker registered under that name can get the call. The default name is `aria`, which is also the name of the agent you deployed, so a local test call can be answered by the cloud agent. Give your local worker its own name:
+```powershell
+# agent/.env.local   (a new file; the cloud deploy never uploads it)
+AGENT_NAME=aria-dev
+# web/.env.local     (add this line next to the other variables)
+AGENT_NAME=aria-dev
+```
+Restart both (`python -m aura_agent.main dev` and `npm run dev`). Calls from your local site now go only to your local worker. Delete both lines to go back to `aria`.
+- **Never put `AGENT_NAME` in `agent/.env`, in LiveKit Cloud secrets or in Vercel.** `lk agent create --secrets-file .env` uploads every line of `.env`, which would rename the cloud agent. That is why the agent reads `agent/.env.local` as well: it is loaded after `.env` and wins over it, and a real environment variable wins over both.
+- The name may use letters, digits, `.`, `_` and `-` (up to 64 characters). A wrong name stops the worker at start, and makes `/api/token` answer 500 `bad_agent_name`, instead of failing at the first call.
+
+## 10. Ending the call on a goodbye
+When the caller only says thanks or goodbye ("thank you", "dhanyavad", "shukriya", "थैंक यू", "bas itna hi", "no thanks", "ok bye"), Aria answers with one short goodbye in the caller's language and hangs up after it has finished playing.
+- The code decides this (`agent/src/aura_agent/goodbye.py`), not the model, so it is instant and always the same. Every word of the turn must be a thank-you, a bye or a small filler ("ok", "so much", "ji"). "Thank you, where is my order?" is a question and gets a normal answer. "Yes, thank you" is also not a goodbye, because it may be an answer.
+- It never ends the call while Aria is waiting for the answer to "shall I cancel it?", because "no thanks" is then the answer.
+- A doubtful transcript (confidence under 0.5, such as noise heard as "thank you") does not end the call.
+- If the caller speaks during the goodbye, Aria stops and the call goes on.
+- The goodbye wording is fixed for each language and tone (`GOODBYES` in `goodbye.py`). Its language follows the Language setting, otherwise the closing words, otherwise how the caller has been speaking.
+
+## 11. Call records and /admin
+Every call is saved when it ends. The agent writes the record itself, so it is saved even if the browser tab was closed.
+- **What is saved** (table `calls`): the transcript with timestamps and Aria's response times, every tool call with its arguments and result, the voice settings in use (speed, tone, reply length), and the record fields `call_id` (CALL-0001 and up, from the database), `customer_intent`, `order_id`, `customer_verified`, `resolution_status`, `tools_used`, `handed_off_to_human`, `language`, `customer_sentiment`, `voice_settings`, `call_summary`.
+- **Code fills what it knows**: the order, verification, tools, handoff and voice settings. **The model gives only five labels**: intent, sentiment, language, resolution and summary. Each must be one of a fixed list (`INTENTS`, `SENTIMENTS`, `LANGUAGES`, `RESOLUTIONS` in `call_record.py`). A missing, slow or invalid answer keeps the code's own label for that field, so a record is always complete. A handoff always shows `handed_off`.
+- **Two writes**: first the facts (with automatic labels, `analysis_status = pending`), then the model's labels (`done`, or `fallback` if any came from the code). The model gets about 6 seconds.
+- **Phone digits are hidden** in everything that is stored or sent to the model, whether written ("9876543210", "९८७६५...") or spoken ("four three two one"). Order IDs such as `ORD-101` and tracking IDs such as `BD-982103` stay. Hiding errs on the side of too much (an order number said right before the phone digits is hidden too).
+- **After a call**, the call screen replaces the live transcript with the saved record: tabs Transcript, Tools and JSON. The JSON tab shows exactly the eleven record fields. It takes a few seconds to appear, because the model is asked after the call.
+- **`/admin`** lists past calls, newest first (most recent 100). Click one to open it at `/admin/CALL-0001`. **Reset demo data keeps all call history**: it only restores the six demo orders.
+- **There is no login on `/admin` or on `/api/calls`.** Anyone who knows the address can read the records. Transcripts have phone digits hidden, but they still hold what callers said. Add a password before real customers use it.
+- Calls that were handed to a person before records existed show "handoff only": only the handoff was saved for them.
+- The agent waits up to 30 seconds at shutdown for the record to finish (`SHUTDOWN_TIMEOUT_S` in `main.py`). LiveKit's default is 10.
+
+## 12. Redeploy after the call-record update
+The database change only adds two columns and an index to `calls`. Nothing is dropped and no rows change.
+```powershell
+# 1. Database. Also puts the six demo orders back as they were (the same as "Reset demo data"). Calls are kept.
+cd agent
+.\.venv\Scripts\Activate.ps1
+python scripts\seed.py
+# 2. Agent: goodbye, call records. No new secrets. Do NOT add AGENT_NAME.
+lk agent deploy
+# 3. Web: /admin, /api/calls and the record on the call screen.
+cd ..\web
+vercel --prod
+```
+Run the database step first: the new web version and the new agent both use the added columns. An old agent keeps working, but saves no records.
+
+**What to check after deploying**
+1. Make a call, ask about ORD-103 (last four 1177), then say "thank you". Aria says a short goodbye and the call ends by itself.
+2. A few seconds later the call screen shows the record: Transcript, Tools (one `get_order_details`) and JSON. The JSON has eleven fields and no phone digits.
+3. Open `/admin`. The call is there as the newest row. Open it.
+4. Say your phone number during a call. The saved transcript shows `[digits removed]`.
+5. Ask to cancel ORD-103, and when Aria asks you to confirm, say "no thanks". The call must **not** end. Then say "thank you": it ends.
+6. Say "thank you" and, while Aria says goodbye, keep talking. She stops and the call continues.
+7. Press Reset demo data on the call screen, then open `/admin`. All calls are still listed.
+8. Close the browser tab in the middle of a call. After a few seconds `/admin` still shows that call, with `abandoned` or the labels from what was said.

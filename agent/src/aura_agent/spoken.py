@@ -6,6 +6,7 @@ Plain Python, no LiveKit. Handles English, Hindi (Devanagari) and Hinglish:
 
 from __future__ import annotations
 
+import re
 import string
 
 # Devanagari digits to ASCII.
@@ -117,6 +118,69 @@ def _close(runs: list[str], current: list[str]) -> None:
         runs.append("".join(current))
         current.clear()
 
+
+# --- hiding digits ---------------------------------------------------------------------------
+_NUMERIC_TOKEN = re.compile(r"[0-9][0-9\-().]*")  # "9876543210", "98765-43210", "91" (after Devanagari digits are converted)
+_MONEY_WORDS = {"rs", "inr", "rupees", "rupee", "rupaye", "रुपये", "रुपए", "रु"}
+def mask_digit_runs(text: str, replacement: str = "[digits removed]", min_digits: int = 4) -> str:
+    """Replace every run of `min_digits` or more digits with `replacement`, whether written or spoken.
+    "98765 43210", "९८७६५ ४३२१०" and "four three two one" all count, so a phone number stays hidden however the
+    speech-to-text wrote it. IDs with a hyphen ("ORD-101", "BD-982103") are not runs of digits and stay, and so
+    does a single amount of money ("Rs 1250"). Several digit words in a row are taken as one run, so an order ID
+    spoken right before the phone digits is hidden too: hiding a little too much is the safe side.
+    """
+    matches = list(re.finditer(r"\S+", text))
+    cores = [m.group().strip(_PUNCTUATION).lower().translate(_DIGIT_TRANSLATION) for m in matches]
+    def kind(i: int) -> str:
+        core = cores[i]
+        if _NUMERIC_TOKEN.fullmatch(core):
+            return "num"
+        if core in _STRONG_WORDS:
+            return "strong"
+        if core in _WEAK_WORDS:
+            return "weak"
+        if core in _MULTIPLIERS:
+            return "mult"
+        return "other"
+    kinds = [kind(i) for i in range(len(cores))]
+    def is_digit_token(i: int) -> bool:
+        if kinds[i] in ("num", "strong"):
+            return True
+        # "oh", "to" and "double" only count next to a clear digit
+        near = [kinds[j] for j in (i - 1, i + 1) if 0 <= j < len(kinds)]
+        if kinds[i] == "weak":
+            return any(k in ("num", "strong", "mult") for k in near)
+        if kinds[i] == "mult":
+            return i + 1 < len(kinds) and kinds[i + 1] in ("strong", "weak")
+        return False
+    def digits_in(i: int) -> int:
+        if kinds[i] == "num":
+            return sum(ch.isdigit() for ch in cores[i])
+        if kinds[i] == "mult":
+            return _MULTIPLIERS[cores[i]] - 1
+        return 1
+    edits: list[tuple[int, int]] = []
+    i = 0
+    while i < len(cores):
+        if not is_digit_token(i):
+            i += 1
+            continue
+        start = i
+        while i < len(cores) and is_digit_token(i):
+            i += 1
+        run = range(start, i)
+        if sum(digits_in(j) for j in run) < min_digits:
+            continue
+        if len(run) == 1 and kinds[start] == "num":
+            before = cores[start - 1] if start > 0 else ""
+            after = cores[start + 1] if start + 1 < len(cores) else ""
+            raw_before = matches[start - 1].group() if start > 0 else ""
+            if before in _MONEY_WORDS or after in _MONEY_WORDS or "₹" in raw_before or "₹" in matches[start].group():
+                continue  # an amount of money, not a phone number
+        edits.append((matches[start].start(), matches[i - 1].end()))
+    for begin, end in reversed(edits):
+        text = text[:begin] + replacement + text[end:]
+    return text
 
 def order_number(text: str) -> str:
     """The digits of an order ID: "ORD one oh one" gives "101". Empty if no digits were said."""

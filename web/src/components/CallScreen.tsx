@@ -1,5 +1,6 @@
 "use client";
 
+import { CallRecordView } from "@/components/CallRecordView";
 import { CallStage } from "@/components/CallStage";
 import { HandoffCard } from "@/components/HandoffCard";
 import { OrderCard } from "@/components/OrderCard";
@@ -8,10 +9,13 @@ import { StatusPill } from "@/components/StatusPill";
 import { TestHelper } from "@/components/TestHelper";
 import { Transcript } from "@/components/Transcript";
 import { useCall } from "@/lib/useCall";
+import { useCallRecord } from "@/lib/useCallRecord";
 import { useState } from "react";
 
 export function CallScreen() {
   const call = useCall();
+  // After the call, the saved record (written by the agent) replaces the live transcript.
+  const saved = useCallRecord(call.roomName, call.phase === "ended");
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   return (
@@ -73,14 +77,25 @@ export function CallScreen() {
             />
           </section>
 
-          <section className="flex min-h-0 flex-1 flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200">
-            <h2 className="border-b border-stone-100 px-5 py-2.5 text-sm font-semibold text-stone-900">Transcript</h2>
-            <Transcript
-              lines={call.lines}
-              drafts={call.drafts}
-              idleHint={call.phase === "idle" ? "The conversation appears here." : "Waiting for the first words..."}
-            />
-          </section>
+          {saved.detail ? (
+            <section aria-label="Call record" className="flex min-h-0 flex-1 flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200">
+              <CallRecordView detail={saved.detail} />
+            </section>
+          ) : (
+            <section className="flex min-h-0 flex-1 flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200">
+              <div className="flex items-center justify-between border-b border-stone-100 px-5 py-2.5">
+                <h2 className="text-sm font-semibold text-stone-900">Transcript</h2>
+                {saved.state === "waiting" && <span className="text-xs text-stone-500">Saving the call record...</span>}
+                {saved.state === "missing" && <span className="text-xs text-stone-500">The call record was not saved.</span>}
+                {saved.state === "error" && <span className="text-xs text-stone-500">Could not load the call record.</span>}
+              </div>
+              <Transcript
+                lines={call.lines}
+                drafts={call.drafts}
+                idleHint={call.phase === "idle" ? "The conversation appears here." : "Waiting for the first words..."}
+              />
+            </section>
+          )}
         </div>
 
         <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto">

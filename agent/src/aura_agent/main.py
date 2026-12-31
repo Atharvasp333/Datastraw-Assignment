@@ -26,26 +26,29 @@ from livekit.agents import (
 )
 from livekit.agents.llm import LLM, ChatMessage
 from livekit.agents.metrics import LLMMetrics
-from livekit.agents.voice.events import CloseEvent
+from livekit.agents.voice.events import CloseEvent, CloseReason
 from livekit.plugins import silero
 
 from .aria import Aria, feed_desk, redact_tool_arguments_in_logs
-from .config import Config, ConfigError, load_config
+from .call_record import CallRecorder, CallStore, llm_analyzer
+from .call_store import PostgresCallStore
+from .config import Config, ConfigError, agent_name, load_config
 from .latency import CallStats, format_latency
 from .order_desk import OrderDesk, OrderStore
 from .order_store import PostgresOrderStore
 from .prompt import CHECK_IN_INSTRUCTIONS, GOODBYE_INSTRUCTIONS
 from .providers import apply_speech_settings, build_llm, build_stt, build_tts
-from .settings import FIELDS, Settings
+from .settings import DEFAULTS, FIELDS, Settings
 from .settings_store import LiveSettings, PostgresSettingsStore, SettingsStore, VoiceChoice
 from .speakable import speak_numbers
-from .ui_events import UiEvents, end_call, publish_conversation
+from .ui_events import UiEvents, end_call, publish_conversation, user_message
 
 logger = logging.getLogger("aria")
 
 # Silence handling: after this many quiet seconds Aria checks in once, then waits
 # CHECK_IN_WAIT_S more seconds. If the caller is still silent she says goodbye and hangs up.
 USER_AWAY_TIMEOUT_S = 15.0
+SHUTDOWN_TIMEOUT_S = 30.0
 CHECK_IN_WAIT_S = 10.0
 
 # Interruptions. Adaptive mode runs LiveKit's audio model on LiveKit Inference, using the
@@ -246,12 +249,19 @@ def create_session(
     return session, stats, desk
 
 
-# The browser asks for this name when it dispatches Aria (web/src/lib/agent.ts uses the same one).
-# With a name set, Aria joins only calls that ask for her, which is what a deployed worker needs.
-AGENT_NAME = "aria"
+# The name this worker registers under. The web token route asks LiveKit for the same name (AGENT_NAME in its
+# environment, default "aria"), so only a worker with a matching name gets the call. For local testing, put
+# AGENT_NAME=aria-dev in agent/.env.local and in web/.env.local, and the cloud agent never sees your test calls.
+# The name is read when this file loads, so a wrong value stops the worker at once instead of at the first call.
+try:
+    AGENT_NAME = agent_name()
+except ConfigError as exc:
+    sys.exit(f"Config error: {exc}")
 
 
-server = AgentServer()
+# Writing the call record (and asking the model to label it) happens while the call shuts down. LiveKit gives a
+# shutting-down call 10 seconds by default; the record needs the database and one model request, so allow more.
+server = AgentServer(shutdown_process_timeout=SHUTDOWN_TIMEOUT_S)
 
 
 def prewarm(proc: JobProcess) -> None:
@@ -264,6 +274,12 @@ def prewarm(proc: JobProcess) -> None:
         proc.userdata["settings_store"] = store
     except Exception as exc:
         logger.warning("could not prewarm the settings connection: %s", type(exc).__name__)
+    try:
+        calls = PostgresCallStore(load_config().database_url)
+        calls.warm()
+        proc.userdata["call_store"] = calls
+    except Exception as exc:
+        logger.warning("could not prewarm the call record connection: %s", type(exc).__name__)
 
 
 server.setup_fnc = prewarm
@@ -289,27 +305,77 @@ def make_live_settings(
     return LiveSettings(store or PostgresSettingsStore(config.database_url), on_change)
 
 
+def make_recorder(
+    config: Config,
+    room_name: str,
+    session: AgentSession,
+    desk: OrderDesk,
+    get_settings: Callable[[], Settings],
+    store: CallStore | None = None,
+) -> CallRecorder:
+    """The call's record-keeper: it listens to the conversation now and writes the record when the call ends.
+    The model that labels the call is built only then, so a call that never gets that far costs nothing."""
+    async def analyze(prompt: str) -> str:
+        return await llm_analyzer(build_llm(config))(prompt)
+    recorder = CallRecorder(
+        room_name=room_name,
+        desk=desk,
+        get_settings=get_settings,
+        store=store or PostgresCallStore(config.database_url),
+        analyzer=analyze,
+    )
+    recorder.attach(session)
+    return recorder
+def goodbye_callbacks(events: UiEvents, recorder: CallRecorder) -> tuple[Callable[[str, str], None], Callable[[], None]]:
+    """What happens around the goodbye Aria says when the caller only thanks her (see goodbye.py).
+    The caller's closing words are kept out of the chat history by LiveKit (the model is not asked about them), so
+    the first callback records them and shows them on the screen, and notes that the call is ending with a goodbye.
+    Aria's own goodbye arrives as a normal conversation item. The second callback undoes the note when the caller
+    speaks over the goodbye: the call goes on."""
+    def on_goodbye(caller_text: str, _goodbye: str) -> None:
+        events.end_reason = "goodbye"
+        recorder.add_line("caller", caller_text)
+        events.send(user_message(caller_text))
+    def on_interrupted() -> None:
+        events.end_reason = None
+    return on_goodbye, on_interrupted
 @server.rtc_session(agent_name=AGENT_NAME)
 async def entrypoint(ctx: JobContext) -> None:
     config = load_config()
     events = UiEvents(ctx.room)
     session, _stats, desk = create_session(config, ctx.proc.userdata["vad"], events=events, room=ctx.room)
-
+    live: LiveSettings | None = None
+    recorder = make_recorder(
+        config,
+        ctx.job.room.name,
+        session,
+        desk,
+        get_settings=lambda: live.current if live is not None else DEFAULTS,
+        store=ctx.proc.userdata.get("call_store"),
+    )
     @session.on("close")
     def _on_close(ev: CloseEvent) -> None:
-        # Tell the screen why the call ended, and only then leave the room.
+        # Save the call record (it runs on its own, nothing below waits for it), tell the screen why the call
+        # ended, and only then leave the room. The shutdown hook below waits for the record before the job exits.
+        failed = ev.reason == CloseReason.ERROR or ev.error is not None
+        recorder.finalize("error" if failed else events.end_reason or "ended")
         sent = end_call(events, ev)
         sent.add_done_callback(lambda _t: ctx.shutdown(reason="call ended"))
-
-    live: LiveSettings | None = None
-    aria = Aria(desk, settings_ready=lambda: live.wait_for_first_load())
+    async def _finish_record() -> None:
+        if recorder.lines or desk.records:  # a call nobody ever joined leaves no record
+            await recorder.finalize(events.end_reason or "ended")
+    ctx.add_shutdown_callback(_finish_record)
+    on_goodbye, on_goodbye_interrupted = goodbye_callbacks(events, recorder)
+    aria = Aria(
+        desk,
+        settings_ready=lambda: live.wait_for_first_load(),
+        on_goodbye=on_goodbye,
+        on_goodbye_interrupted=on_goodbye_interrupted,
+    )
     live = make_live_settings(config, session, aria, store=ctx.proc.userdata.get("settings_store"))
     live.start()  # the first fetch runs while the room connects
     ctx.add_shutdown_callback(live.aclose)
-
     await session.start(agent=aria, room=ctx.room)
-
-
 if __name__ == "__main__":
     try:
         load_config()  # fail early, naming any missing variable

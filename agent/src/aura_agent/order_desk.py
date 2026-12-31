@@ -44,6 +44,8 @@ HANDOFF_REASONS = (
 )
 
 T = TypeVar("T")
+# What a tool's result keeps in the call record (never the instruction text for the model, never phone digits).
+RECORDED_RESULT_KEYS = ("order_id", "order_status", "verified", "order", "missing", "attempts_left", "hours_since_delivery", "item", "value_inr")
 
 
 # --- data ------------------------------------------------------------------------------------
@@ -252,6 +254,15 @@ class OrderDesk:
     def caller_turns(self) -> int:
         return len(self._turns)
 
+    @property
+    def awaiting_cancel_answer(self) -> bool:
+        """True while Aria has asked "shall I cancel it?" and is waiting for the caller's answer."""
+        return self._pending_cancel is not None
+
+    @property
+    def last_verified_order(self) -> str | None:
+        """The order the caller most recently verified in this call, or None."""
+        return self._last_verified
     @property
     def recent_caller_turns(self) -> list[str]:
         """The last two things the caller said. Used to pick the language of the "One moment" filler."""
@@ -601,7 +612,7 @@ class OrderDesk:
                     duration_ms=round(duration_ms, 1),
                     arguments=arguments,
                     result_status=result.status,
-                    result={k: v for k, v in result.data.items() if k in ("order_id", "order_status", "verified")},
+                    result={k: v for k, v in result.data.items() if k in RECORDED_RESULT_KEYS},
                 )
             )
             logger.info("tool %s -> %s (%.0f ms)", tool, result.status, duration_ms)

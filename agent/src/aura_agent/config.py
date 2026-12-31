@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 # agent/.env, resolved from this file so it works from any working directory.
 ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+# agent/.env.local holds settings that are only for this computer, such as a test AGENT_NAME. It beats .env.
+# `lk agent create --secrets-file .env` uploads .env only, so nothing in .env.local ever reaches the cloud.
+ENV_LOCAL_FILE = ENV_FILE.with_name(".env.local")
 
 REQUIRED_VARS: tuple[str, ...] = (
     "LIVEKIT_URL",
@@ -60,11 +64,46 @@ class Config:
         return f"Config(llm_model={self.llm_model!r}, tts_provider={self.tts_provider!r})"
 
 
+_env_files_loaded = False
+
+
+def load_env_files() -> None:
+    """Load .env, then .env.local over it. Real environment variables win over both. Runs once."""
+    global _env_files_loaded
+    if _env_files_loaded:
+        return
+    _env_files_loaded = True
+    real = set(os.environ)  # what the shell or LiveKit Cloud set, before any file
+    load_dotenv(ENV_FILE)
+    if ENV_LOCAL_FILE.exists():
+        for key, value in dotenv_values(ENV_LOCAL_FILE).items():
+            if key not in real and value is not None:
+                os.environ[key] = value
+
+
 def _source(env: Mapping[str, str] | None) -> Mapping[str, str]:
     if env is not None:
         return env
-    load_dotenv(ENV_FILE)  # real environment variables win over the file
+    load_env_files()
     return os.environ
+
+
+# The name this worker registers under, and the name the web token route asks for. Calls only reach a worker
+# whose name matches, so a test worker with its own name never takes a call meant for the cloud agent.
+DEFAULT_AGENT_NAME = "aria"
+_AGENT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def agent_name(env: Mapping[str, str] | None = None) -> str:
+    """AGENT_NAME from the environment (default "aria"). Letters, digits, dot, dash and underscore, up to 64."""
+    raw = (_source(env).get("AGENT_NAME") or "").strip()
+    if not raw:
+        return DEFAULT_AGENT_NAME
+    if not _AGENT_NAME_PATTERN.match(raw):
+        raise ConfigError(
+            f"AGENT_NAME {raw!r} is not allowed. Use letters, digits, dot, dash or underscore, up to 64 characters."
+        )
+    return raw
 
 
 def require(names: Sequence[str], env: Mapping[str, str] | None = None) -> dict[str, str]:

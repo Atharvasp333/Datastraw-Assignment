@@ -8,7 +8,7 @@ Event shapes (all JSON objects with a "type"):
   message     {id, role: "user" | "aria", text, at (ms since epoch), response_ms (Aria replies only)}
   order       {order: {...}}                      after a verified lookup, and again after a cancel
   handoff     {customer_name, order_id, reason, summary, verified, saved}
-  call_ended  {reason: "ended" | "silence" | "error", provider?: "stt" | "llm" | "tts"}
+  call_ended  {reason: "ended" | "silence" | "goodbye" | "error", provider?: "stt" | "llm" | "tts"}
 
 Live text while someone is speaking comes from LiveKit's own "lk.transcription" stream; the browser
 shows it as a draft until the "message" event for that turn arrives.
@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Any
 
 from livekit.agents import AgentSession, ConversationItemAddedEvent, llm, stt, tts
@@ -91,6 +92,11 @@ def publish_conversation(session: AgentSession, events: UiEvents) -> None:
                 message["response_ms"] = round(seconds * 1000)
         events.send(message)
 
+
+def user_message(text: str, at_ms: int | None = None) -> dict[str, Any]:
+    """A caller line the conversation stream did not carry (their closing "thank you"), in the "message" shape."""
+    now = at_ms if at_ms is not None else int(time.time() * 1000)
+    return {"type": "message", "id": f"caller-{now}", "role": "user", "text": text.strip(), "at": now, "response_ms": None}
 
 def provider_name(error: object) -> str | None:
     """Which provider an LLMError, STTError or TTSError came from, or None."""
