@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { BTN_SECONDARY } from "@/components/AdminUi";
 import { CallRecordView } from "@/components/CallRecordView";
 import { type CallDetail, isCallId, isFinal } from "@/lib/callRecord";
 import { setFollowUp } from "@/lib/followUp";
@@ -12,7 +13,7 @@ const POLL_FOR_MS = 30_000; // a call opened right after it ended may still be w
 
 type Loaded = { callId: string; detail: CallDetail | null; error: string | null };
 
-/** One call in full: labels, transcript, tools and JSON. */
+/** One call in full: outcome and summary, transcript, tools, and JSON. */
 export function AdminCall() {
   const params = useParams<{ callId: string }>();
   const callId = params.callId;
@@ -42,9 +43,11 @@ export function AdminCall() {
       clearTimeout(timer);
     };
   }, [callId]);
+
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const state = loaded?.callId === callId ? loaded : null;
+
   async function toggleFollowUp(detail: CallDetail) {
     setSaving(true);
     setSaveError(null);
@@ -57,45 +60,51 @@ export function AdminCall() {
       setSaving(false);
     }
   }
+
   const error = isCallId(callId) ? (state?.error ?? null) : "That is not a call ID. They look like CALL-0001.";
+
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-stone-900">Call {isCallId(callId) ? callId : ""}</h2>
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          {state?.detail && (
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => toggleFollowUp(state.detail as CallDetail)}
-              className="rounded-full px-3 py-1 text-sm font-medium ring-1 ring-stone-300 hover:bg-stone-50 disabled:opacity-50"
-            >
-              {state.detail.followed_up_at
-                ? `Followed up ${formatDay(state.detail.followed_up_at) ?? ""} (undo)`
-                : "Mark followed up"}
-            </button>
-          )}
-          <Link href="/admin/calls" className="text-sm font-medium text-emerald-800 hover:underline">
+          <Link href="/admin/calls" className={BTN_SECONDARY}>
+            <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
             All calls
           </Link>
+          <h2 className="text-base font-medium text-stone-900">
+            Call {isCallId(callId) ? <span className="font-mono">{callId}</span> : ""}
+          </h2>
         </div>
+
+        {state?.detail && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => toggleFollowUp(state.detail as CallDetail)}
+            className={BTN_SECONDARY}
+          >
+            {state.detail.followed_up_at
+              ? `Followed up ${formatDay(state.detail.followed_up_at) ?? ""} (undo)`
+              : "Mark followed up"}
+          </button>
+        )}
       </div>
+
       {saveError && (
-        <p role="alert" className="rounded-xl bg-rose-50 px-4 py-2.5 text-sm text-rose-900 ring-1 ring-inset ring-rose-200">
+        <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-900">
           {saveError}
         </p>
       )}
       {error && (
-        <p role="alert" className="rounded-xl bg-rose-50 px-4 py-2.5 text-sm text-rose-900 ring-1 ring-inset ring-rose-200">
+        <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-900">
           {error}
         </p>
       )}
-      {!error && !state && <p className="text-sm text-stone-500">Loading...</p>}
-      {state?.detail && (
-        <section className="flex h-[75dvh] min-h-0 flex-col rounded-2xl bg-white shadow-sm ring-1 ring-stone-200">
-          <CallRecordView detail={state.detail} />
-        </section>
-      )}
+      {!error && !state && <p className="text-sm text-stone-600">Loading call...</p>}
+
+      {state?.detail && <CallRecordView detail={state.detail} />}
     </div>
   );
 }

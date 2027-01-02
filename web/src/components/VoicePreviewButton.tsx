@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { BTN_SECONDARY } from "@/components/AdminUi";
 
 type State = "idle" | "loading" | "playing" | "error";
 
@@ -84,17 +85,37 @@ export function VoicePreviewButton({ voiceKey, version, available }: { voiceKey:
   }
 
   return (
-    <div className="mt-2">
+    <div className="flex flex-col items-end">
       <button
         type="button"
         onClick={play}
         disabled={!available}
         title={available ? undefined : ERRORS.previews_unavailable}
-        className="rounded-lg px-3 py-1 text-xs font-medium text-stone-700 ring-1 ring-stone-300 transition hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50"
+        className={BTN_SECONDARY}
       >
-        {state === "loading" ? "Preparing sample..." : state === "playing" ? "Stop" : "Preview"}
+        {state === "loading" ? (
+          "Preparing..."
+        ) : state === "playing" ? (
+          <>
+            <svg viewBox="0 0 24 24" className="size-3.5 text-emerald-700" fill="currentColor" aria-hidden="true">
+              <rect x="6" y="6" width="12" height="12" rx="2" />
+            </svg>
+            Stop
+          </>
+        ) : (
+          <>
+            <svg viewBox="0 0 24 24" className="size-3.5 text-stone-600" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polygon points="6 4 20 12 6 20 6 4" />
+            </svg>
+            Preview
+          </>
+        )}
       </button>
-      {error && <p role="alert" className="mt-1 text-xs text-rose-700">{error}</p>}
+      {error && (
+        <p role="alert" className="mt-1 max-w-52 text-right text-xs text-rose-800">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
